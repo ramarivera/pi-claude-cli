@@ -444,8 +444,11 @@ export type DriverEventPayload =
     }
   | {
       /**
-       * One of Claude's own tool calls, complete, from the assistant message
-       * that carries it. Not a request to the host: Claude runs it.
+       * A complete `tool_use` block that isn't an active host tool call (those
+       * arrive as `tool_call` content and `host_tool_request`), from the
+       * assistant message that carries it. The host doesn't run it. This
+       * includes subagent calls, which transports receive only with subagent
+       * text forwarding on, and inactive `mcp__host__*` names.
        */
       type: "native_tool_use";
       call: HostToolCall;
