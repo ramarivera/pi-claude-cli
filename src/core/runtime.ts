@@ -22,6 +22,10 @@ import {
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
 import { NativeToolDecisions } from "./native-tool-policy.js";
+import {
+  NativeResultWaiters,
+  projectedNativeName,
+} from "../drivers/native-tool-calls.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -414,6 +418,9 @@ export function createClaudeRuntime(
   };
 
   const decisions = new WeakMap<Session, NativeToolDecisions>();
+  const nativeResults = new NativeResultWaiters();
+  const nativeCallsOn = (session: Session) =>
+    session.request.settings.nativeToolCalls === "host";
   const decisionsFor = (session: Session): NativeToolDecisions => {
     let pending = decisions.get(session);
     if (!pending) {
@@ -442,6 +449,8 @@ export function createClaudeRuntime(
     if (session.closing) return session.closing;
     session.closed = true;
     decisions.get(session)?.cancelAll();
+    for (const id of session.parked.keys())
+      nativeResults.fail(id, "Claude session closed");
     session.active?.admissionStop?.abort();
     clearTimeout(session.queuedSteering?.timer);
     clearTimeout(session.continuation?.timer);
@@ -669,7 +678,10 @@ export function createClaudeRuntime(
     if (round.done) return false;
     if (
       !call.id ||
-      !round.request.tools.some((tool) => tool.name === call.name)
+      !(
+        round.request.tools.some((tool) => tool.name === call.name) ||
+        projectedNativeName(round.request.settings, call.name)
+      )
     ) {
       abort(
         session,
@@ -936,6 +948,15 @@ export function createClaudeRuntime(
     }
     if (event.type === "interaction_cancel")
       decisions.get(session)?.cancel(event.requestId);
+    if (event.type === "native_tool_use" && !child && nativeCallsOn(session))
+      nativeResults.expect(event.call.id);
+    if (event.type === "native_tool_result")
+      nativeResults.resolve(event.toolUseId, {
+        toolCallId: event.toolUseId,
+        toolName: "",
+        content: event.content,
+        isError: event.isError,
+      });
     if (event.type === "interaction_request" && !replay) {
       if (
         !event.request.requestId ||
@@ -1585,6 +1606,23 @@ export function createClaudeRuntime(
   };
 
   return {
+    async releaseNativeToolCall(toolUseId, signal) {
+      for (const session of sessions.values()) {
+        const parked = session.parked.get(toolUseId);
+        if (!parked || !nativeResults.isProjected(toolUseId)) continue;
+        const result = nativeResults.wait(toolUseId, signal);
+        await session.driver.deliverToolResults([
+          {
+            toolCallId: toolUseId,
+            toolName: parked.call.name,
+            content: [{ type: "text", text: "Allowed by the host" }],
+            isError: false,
+          },
+        ]);
+        return { ...(await result), toolName: parked.call.name };
+      }
+      throw new Error(`No projected native call ${toolUseId} is waiting`);
+    },
     async *streamRound(request): AsyncGenerator<ClaudeRoundEvent> {
       let session: Session | undefined, round: Round | undefined;
       try {

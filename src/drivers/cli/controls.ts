@@ -1,4 +1,6 @@
 import type {
+  HostToolCall,
+  NativeToolDecision,
   DriverSessionRequest,
   InteractionRequest,
   InteractionResponse,
@@ -9,6 +11,7 @@ import {
   NATIVE_TOOL_GATE_CALLBACK,
   preToolUseOutput,
 } from "../native-tool-gate.js";
+import { nativeToolCallName } from "../native-tool-calls.js";
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -260,7 +263,10 @@ export class ControlChannel {
     const input = request.input;
     if (
       request.callback_id !== NATIVE_TOOL_GATE_CALLBACK ||
-      !this.session.settings.nativeToolGate ||
+      !(
+        this.session.settings.nativeToolGate ||
+        this.session.settings.nativeToolCalls === "host"
+      ) ||
       !object(input) ||
       input.hook_event_name !== "PreToolUse"
     ) {
@@ -288,6 +294,28 @@ export class ControlChannel {
       );
       return;
     }
+    const subagent = typeof input.agent_id === "string";
+    if (
+      this.projectNativeCall &&
+      this.session.settings.nativeToolCalls === "host" &&
+      !subagent
+    ) {
+      void this.projectNativeCall({
+        type: "tool_call",
+        id: toolUseId,
+        name: nativeToolCallName(name),
+        arguments: input.tool_input as JsonObject,
+      })
+        .then((decision) => this.reply(id, preToolUseOutput(decision)))
+        .catch(() => this.fail("Projected tool hook write failed"));
+      return;
+    }
+    if (!this.session.settings.nativeToolGate) {
+      void this.reply(id, preToolUseOutput({ behavior: "allow" })).catch(() =>
+        this.fail("Subagent tool hook write failed"),
+      );
+      return;
+    }
     this.park({
       kind: "tool-use",
       requestId: id,
@@ -296,6 +324,8 @@ export class ControlChannel {
       input: input.tool_input as JsonObject,
     });
   }
+  /** Set by the driver when native calls are projected to the host. */
+  projectNativeCall?: (call: HostToolCall) => Promise<NativeToolDecision>;
   private park(request: InteractionRequest): void {
     if (this.interactions.size >= 1024)
       throw new Error("Pending interaction limit exceeded");

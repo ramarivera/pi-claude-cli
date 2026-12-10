@@ -16,6 +16,7 @@ import {
 import type { ClaudeRuntime, NativeToolPolicy } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
 import { projectRound } from "./stream.js";
+import { registerNativeTools } from "./native-tools.js";
 
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
@@ -28,6 +29,13 @@ export interface OmpAdapterOptions {
    * transports). Without it no hook is registered, exactly as before.
    */
   nativeToolPolicy?: NativeToolPolicy;
+  /**
+   * `visible`: each of Claude's own tool calls runs through OMP as the tool
+   * `claude_<snake_case name>` (registered here for every enabled native
+   * tool), so OMP's approval, vetoes and tool events cover it, and the tool
+   * result is Claude's own. Without it native calls stay inside Claude Code.
+   */
+  nativeToolCalls?: "visible";
 }
 export function registerOmpAdapter(
   api: ExtensionAPI,
@@ -39,7 +47,14 @@ export function registerOmpAdapter(
     Pick<typeof OmpCatalog, "getBundledModels">;
   if (typeof getBundledModels !== "function")
     throw new Error("OMP native extension catalog export is unavailable");
-  const configuration = options.configuration ?? readRuntimeConfiguration();
+  const configured = options.configuration ?? readRuntimeConfiguration();
+  const configuration: RuntimeConfiguration =
+    options.nativeToolCalls === "visible"
+      ? {
+          ...configured,
+          settings: { ...configured.settings, nativeToolCalls: "host" },
+        }
+      : configured;
   const lifecycle = new OmpLifecycle(() =>
     options.runtimeFactory
       ? options.runtimeFactory(configuration)
@@ -47,6 +62,10 @@ export function registerOmpAdapter(
           nativeToolPolicy: options.nativeToolPolicy,
         }),
   );
+  if (options.nativeToolCalls === "visible")
+    registerNativeTools(api, configuration.settings.claudeTools, () =>
+      lifecycle.runtime(),
+    );
   lifecycle.register(api);
   api.registerProvider("pi-claude-cli", {
     api: "pi-claude-cli",

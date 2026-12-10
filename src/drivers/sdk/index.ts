@@ -1,6 +1,4 @@
 import type {
-  HookInput,
-  HookJSONOutput,
   McpServerConfig,
   Options,
   SDKUserMessage,
@@ -26,6 +24,8 @@ import { AsyncQueue, withinDeadline } from "./queue.js";
 import { HostMcpBridge, HOST_MCP_NAME } from "./host-mcp.js";
 import { jsonObject } from "./json.js";
 import { preToolUseOutput } from "../native-tool-gate.js";
+import { ProjectedNativeCalls } from "../native-tool-calls.js";
+import { nativeToolHook } from "./native-tool-hook.js";
 import { sdkError } from "./diagnostics.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { hostToolName, hostToolSystemPrompt } from "../host-tool-prompt.js";
@@ -89,6 +89,9 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
         tools: request.tools,
         hostMcpServerName: "host",
         requestedModel: request.model,
+        ...(request.settings.nativeToolCalls === "host"
+          ? { nativeToolCalls: "host" as const }
+          : {}),
       });
       const query =
         options.query ?? (await (options.loadSdk ?? loadOfficialSdk)()).query;
@@ -135,6 +138,7 @@ class SdkSession implements ClaudeDriverSession {
   private query!: SdkQuery;
   private pump: Promise<void> = Promise.resolve();
   private readonly hostMcp: HostMcpBridge;
+  private readonly projected = new ProjectedNativeCalls();
   private sequence = 0;
   private turnId?: string;
   private claudeSessionId?: string;
@@ -212,14 +216,49 @@ class SdkSession implements ClaudeDriverSession {
       maxBudgetUsd: request.settings.maxBudgetUsd,
       includePartialMessages: true,
       includeHookEvents: true,
-      ...(request.settings.nativeToolGate
+      ...(request.settings.nativeToolGate ||
+      request.settings.nativeToolCalls === "host"
         ? {
             hooks: {
               PreToolUse: [
                 {
                   hooks: [
                     (input, toolUseId, context) =>
-                      this.nativeToolGate(input, toolUseId, context.signal),
+                      nativeToolHook(
+                        {
+                          request: this.request,
+                          projected: this.projected,
+                          emit: (call) =>
+                            this.emit({ type: "host_tool_request", call }),
+                          askHost: (id, name, toolInput, signal) =>
+                            this.parkInteraction(
+                              `pretooluse-${id}`,
+                              "tool-use",
+                              signal,
+                              preToolUseOutput({
+                                behavior: "deny",
+                                message: "Host tool decision was cancelled",
+                              }),
+                              (response) => {
+                                if (response.kind !== "tool-use")
+                                  throw new Error(
+                                    "Tool-use response kind mismatch",
+                                  );
+                                return preToolUseOutput(response.decision);
+                              },
+                              {
+                                kind: "tool-use",
+                                requestId: `pretooluse-${id}`,
+                                toolUseId: id,
+                                toolName: name,
+                                input: toolInput,
+                              },
+                            ),
+                        },
+                        input,
+                        toolUseId,
+                        context.signal,
+                      ),
                   ],
                 },
               ],
@@ -412,7 +451,9 @@ class SdkSession implements ClaudeDriverSession {
 
   async deliverToolResults(results: readonly HostToolResult[]): Promise<void> {
     if (this.closed) throw new Error("SDK session is closed");
-    this.hostMcp.deliver(results);
+    this.hostMcp.deliver(
+      results.filter((result) => !this.projected.deliver(result)),
+    );
   }
 
   async answerInteraction(response: InteractionResponse): Promise<void> {
@@ -423,44 +464,6 @@ class SdkSession implements ClaudeDriverSession {
     }
     if (response.kind === "unsupported") pending.cancel();
     else pending.settle(response);
-  }
-
-  /** PreToolUse for a native call: the host decides; host MCP calls pass. */
-  private async nativeToolGate(
-    input: HookInput,
-    toolUseId: string | undefined,
-    signal: AbortSignal,
-  ): Promise<HookJSONOutput> {
-    if (input.hook_event_name !== "PreToolUse") return {};
-    const id = toolUseId ?? input.tool_use_id;
-    if (!id) throw new Error("PreToolUse requires an authoritative tool ID");
-    if (
-      this.request.tools.some(
-        (tool) => hostToolName(tool.name) === input.tool_name,
-      )
-    )
-      return preToolUseOutput({ behavior: "allow" });
-    return this.parkInteraction(
-      `pretooluse-${id}`,
-      "tool-use",
-      signal,
-      preToolUseOutput({
-        behavior: "deny",
-        message: "Host tool decision was cancelled",
-      }),
-      (response) => {
-        if (response.kind !== "tool-use")
-          throw new Error("Tool-use response kind mismatch");
-        return preToolUseOutput(response.decision);
-      },
-      {
-        kind: "tool-use",
-        requestId: `pretooluse-${id}`,
-        toolUseId: id,
-        toolName: input.tool_name,
-        input: jsonObject(input.tool_input),
-      },
-    );
   }
 
   private parkInteraction<T>(
@@ -650,6 +653,7 @@ class SdkSession implements ClaudeDriverSession {
   }
 
   async interrupt(): Promise<void> {
+    this.projected.closeAll("Host interrupted");
     this.drain(false);
     if (this.closed) return;
     try {
@@ -660,6 +664,7 @@ class SdkSession implements ClaudeDriverSession {
   }
 
   close(): Promise<void> {
+    this.projected.closeAll("Host session closed");
     this.closing ??= this.closeOwned();
     return this.closing;
   }

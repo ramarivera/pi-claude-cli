@@ -11,6 +11,7 @@ import type {
   UnsequencedClaudeDriverEvent as Event,
   Usage,
 } from "../contracts/index.js";
+import { nativeToolCallName } from "../drivers/native-tool-calls.js";
 
 type RecordValue = Record<string, unknown>;
 interface BlockState {
@@ -371,6 +372,27 @@ export function createClaudeEventNormalizer(
             name: name.slice(prefix.length),
             arguments: input,
           };
+        if (
+          options.nativeToolCalls === "host" &&
+          !a.parentToolUseId &&
+          !a.agentId
+        ) {
+          if (complete && !nativeCalls.has(id)) {
+            nativeCalls.add(id);
+            events.push({
+              type: "native_tool_use",
+              call: { type: "tool_call", id, name, arguments: input },
+              owner: "claude",
+              attribution: { ...a, toolUseId: id },
+            });
+          }
+          return {
+            type: "tool_call",
+            id,
+            name: nativeToolCallName(name),
+            arguments: input,
+          };
+        }
         if (complete && !nativeCalls.has(id)) {
           nativeCalls.add(id);
           events.push({

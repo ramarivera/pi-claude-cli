@@ -5,6 +5,8 @@ import type {
   SimpleStreamOptions,
   Tool,
 } from "@oh-my-pi/pi-ai";
+import { nativeToolNames } from "./native-tools.js";
+import { nativeToolCallName } from "../../drivers/native-tool-calls.js";
 import type { RuntimeConfiguration } from "../../../entrypoints/config.js";
 import type {
   AssistantContent,
@@ -310,11 +312,26 @@ export function toRequest(
     cwd: options.cwd ?? cwd,
     model: model.id,
     systemPrompt: context.systemPrompt?.join("\n\n") ?? "",
-    tools: normalizeTools(context.tools),
+    tools: normalizeTools(context.tools).filter(
+      (tool) =>
+        configuration.settings.nativeToolCalls !== "host" ||
+        !nativeToolNames(configuration.settings.claudeTools).has(tool.name),
+    ),
     transcript,
     input,
     settings: {
       ...configuration.settings,
+      // Projected native tools follow OMP's active tool set: deactivating
+      // claude_<name> turns Claude's own <name> off for the round.
+      ...(configuration.settings.nativeToolCalls === "host"
+        ? {
+            claudeTools: configuration.settings.claudeTools.filter((tool) =>
+              (context.tools ?? []).some(
+                (active) => active.name === nativeToolCallName(tool),
+              ),
+            ),
+          }
+        : {}),
       effort: effort as HostRoundRequest["settings"]["effort"],
       maxOutputTokens:
         options.maxTokens === undefined

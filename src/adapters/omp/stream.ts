@@ -1,4 +1,5 @@
 import { withSignal } from "./lifecycle.js";
+import { projectedNativeName } from "../../drivers/native-tool-calls.js";
 import { createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import type {
   AssistantMessage,
@@ -218,7 +219,10 @@ export function projectRound(
   function hostCall(
     call: Extract<AssistantContent, { type: "tool_call" }>,
   ): void {
-    if (!allowed.has(call.name))
+    if (
+      !allowed.has(call.name) &&
+      !projectedNativeName(request.settings, call.name)
+    )
       throw new Error(`Claude requested inactive OMP tool ${call.name}`);
     if (toolIds.has(call.id)) {
       const previous = message.content.find(

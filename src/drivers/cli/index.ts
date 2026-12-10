@@ -25,6 +25,7 @@ import type {
 import { EventQueue, JsonLines } from "./framing.js";
 import { ControlChannel } from "./controls.js";
 import { NATIVE_TOOL_GATE_CALLBACK } from "../native-tool-gate.js";
+import { ProjectedNativeCalls } from "../native-tool-calls.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { HOST_MCP_NAME, hostToolSystemPrompt } from "../host-tool-prompt.js";
 
@@ -275,6 +276,7 @@ class CliSession implements ClaudeDriverSession {
   private stderrDecoder = new StringDecoder("utf8");
   private diagnosticSecrets: string[] = [];
   private controls!: ControlChannel;
+  private readonly projected = new ProjectedNativeCalls();
   private replayed = false;
   private constructor(
     private readonly request: DriverSessionRequest,
@@ -345,6 +347,17 @@ class CliSession implements ClaudeDriverSession {
       (event) => this.emit(event),
       (message) => this.fail("transport", message),
     );
+    this.controls.projectNativeCall = (call) =>
+      this.projected.park(
+        call,
+        this.request.settings.toolResultTimeoutMs,
+        (projected) =>
+          this.emit({
+            type: "host_tool_request",
+            call: projected,
+            attribution: { toolUseId: projected.id },
+          }),
+      );
     const socketPath = join(this.directory, "host.sock");
     this.server = createServer((socket) => {
       this.sockets.add(socket);
@@ -455,6 +468,9 @@ class CliSession implements ClaudeDriverSession {
       tools: this.request.tools,
       hostMcpServerName: HOST_SERVER,
       requestedModel: this.request.model,
+      ...(this.request.settings.nativeToolCalls === "host"
+        ? { nativeToolCalls: "host" as const }
+        : {}),
     });
     const frames = new JsonLines((packet) => {
       if (this.promptReceipts.handle(packet)) return;
@@ -578,11 +594,13 @@ class CliSession implements ClaudeDriverSession {
     const initialized = await this.controls.request(
       {
         subtype: "initialize",
-        hooks: this.request.settings.nativeToolGate
-          ? {
-              PreToolUse: [{ hookCallbackIds: [NATIVE_TOOL_GATE_CALLBACK] }],
-            }
-          : {},
+        hooks:
+          this.request.settings.nativeToolGate ||
+          this.request.settings.nativeToolCalls === "host"
+            ? {
+                PreToolUse: [{ hookCallbackIds: [NATIVE_TOOL_GATE_CALLBACK] }],
+              }
+            : {},
         supportedDialogKinds: [],
         forwardSubagentText: this.request.settings.forwardSubagentText ?? false,
       },
@@ -868,6 +886,7 @@ class CliSession implements ClaudeDriverSession {
   async deliverToolResults(results: readonly HostToolResult[]): Promise<void> {
     if (this.closed) throw new Error("CLI session closed");
     for (const result of results) {
+      if (this.projected.deliver(result)) continue;
       if (
         !result.toolCallId ||
         !this.request.tools.some((tool) => tool.name === result.toolName)
@@ -906,6 +925,7 @@ class CliSession implements ClaudeDriverSession {
     );
   }
   private async settleCalls(reason: string): Promise<void> {
+    this.projected.closeAll(reason);
     const settles: Promise<void>[] = [];
     for (const [id, call] of this.parked) {
       clearTimeout(call.timer);
@@ -917,6 +937,7 @@ class CliSession implements ClaudeDriverSession {
     await Promise.all(settles);
   }
   close(): Promise<void> {
+    this.projected.closeAll("Host session closed");
     this.closePromise ??= this.shutdownResources();
     return this.closePromise;
   }
