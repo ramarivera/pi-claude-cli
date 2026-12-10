@@ -2,7 +2,7 @@
 
 ### Requirement: Host decision for every native tool call
 
-When a host supplies a native tool policy, both transports SHALL register a PreToolUse hook and ask the policy before every native (non-host) tool call runs, including calls Claude Code would not ask permission for. The policy SHALL receive the call (id, name, input) and the round without credentials. A deny SHALL reach Claude with the host's reason. A timeout, cancellation, closed session, thrown error or missing decision SHALL deny. Without a policy no hook SHALL be registered.
+When a host supplies a native tool policy, both transports SHALL register a PreToolUse hook and ask the policy before every native (non-host) tool call runs, including calls Claude Code would not ask permission for. The policy SHALL receive the call (id, name, input), its owner (`claude` or `subagent`, with the agent id when Claude Code supplies one) and the round without credentials. A deny SHALL reach Claude with the host's reason. A timeout, cancellation, closed session, thrown error or missing decision SHALL deny. Without a policy no hook SHALL be registered.
 
 #### Scenario: Denied write
 

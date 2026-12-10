@@ -136,6 +136,7 @@ describe("SDK native tool gate (PreToolUse hook)", () => {
       toolUseId: "toolu_1",
       toolName: "Read",
       input: { command: "ls" },
+      owner: "claude",
     });
     await session.answerInteraction({
       kind: "tool-use",
@@ -193,6 +194,24 @@ describe("SDK native tool gate (PreToolUse hook)", () => {
         hookEventName: "PreToolUse",
         permissionDecision: "allow",
       },
+    });
+  });
+
+  it("marks a subagent's call with its owner and agent id", async () => {
+    const { options, events } = await open(request(true));
+    void preToolUse(options)(
+      {
+        ...input("Bash", "toolu_5"),
+        agent_id: "agent-9",
+      } as Parameters<HookCallback>[0],
+      "toolu_5",
+      { signal: new AbortController().signal },
+    );
+    expect(await nextInteraction(events)).toMatchObject({
+      kind: "tool-use",
+      toolUseId: "toolu_5",
+      owner: "subagent",
+      agentId: "agent-9",
     });
   });
 });

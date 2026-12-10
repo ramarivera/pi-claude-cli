@@ -329,6 +329,10 @@ export type InteractionRequest =
       toolUseId: string;
       toolName: string;
       input: JsonObject;
+      /** Who made the call: the main conversation or a subagent. */
+      owner: NativeToolOwner;
+      /** The subagent's id, when Claude Code supplies one. */
+      agentId?: string;
     }
   | {
       kind: "permission";
@@ -607,8 +611,14 @@ export type NativeToolDecision =
   | { behavior: "deny"; message: string };
 
 /** One native tool call and its round, without credentials or MCP secrets. */
+export type NativeToolOwner = "claude" | "subagent";
+
 export interface NativeToolDecisionRequest {
   call: { id: string; name: string; input: JsonObject };
+  /** `subagent` when a Claude subagent made the call, else `claude`. */
+  owner: NativeToolOwner;
+  /** The subagent's id, when Claude Code supplies one. */
+  agentId?: string;
   round: Omit<HostRoundRequest, "auth" | "signal" | "activeSteering">;
 }
 

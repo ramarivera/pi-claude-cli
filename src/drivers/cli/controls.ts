@@ -7,6 +7,7 @@ import type {
 } from "../../contracts/index.js";
 import {
   NATIVE_TOOL_GATE_CALLBACK,
+  nativeToolOwner,
   preToolUseOutput,
 } from "../native-tool-gate.js";
 
@@ -294,6 +295,7 @@ export class ControlChannel {
       toolUseId,
       toolName: name,
       input: input.tool_input as JsonObject,
+      ...nativeToolOwner(input),
     });
   }
   private park(request: InteractionRequest): void {

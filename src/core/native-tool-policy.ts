@@ -58,6 +58,8 @@ export async function decideNativeTool(
           name: request.toolName,
           input: structuredClone(request.input),
         },
+        owner: request.owner,
+        ...(request.agentId ? { agentId: request.agentId } : {}),
         round: policyRound(round),
       },
       signal,
