@@ -31,9 +31,11 @@ function host(toolMode: (context: ToolModeContext) => "full" | "read-only") {
   let provider: ProviderConfig | undefined;
   const on = vi.fn();
   const requests: HostRoundRequest[] = [];
+  const order: string[] = [];
   const runtime: ClaudeRuntime = {
     async *streamRound(request) {
       requests.push(request);
+      order.push(`round:${request.settings.toolMode}`);
       yield {
         type: "round_end",
         roundId: request.roundId,
@@ -42,7 +44,9 @@ function host(toolMode: (context: ToolModeContext) => "full" | "read-only") {
         pendingToolCallIds: [],
       };
     },
-    invalidate: vi.fn(async () => {}),
+    invalidate: vi.fn(async (_identity, reason) => {
+      order.push(`invalidate:${reason}`);
+    }),
     close: vi.fn(async () => {}),
     closeAll: vi.fn(async () => {}),
   };
@@ -77,7 +81,7 @@ function host(toolMode: (context: ToolModeContext) => "full" | "read-only") {
       { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
       { cwd: "/host-cwd", sessionId: "host-session" },
     ).result();
-  return { requests, round };
+  return { requests, round, order };
 }
 
 describe("OMP tool mode option", () => {
@@ -108,5 +112,23 @@ describe("OMP tool mode option", () => {
       "Host tool mode must be full or read-only",
     );
     expect(requests).toEqual([]);
+  });
+
+  it("ends the resident session before a round whose mode changed, and only then", async () => {
+    const modes: ("full" | "read-only")[] = [
+      "read-only",
+      "read-only",
+      "full",
+      "full",
+    ];
+    const { order, round } = host(() => modes.shift()!);
+    for (let index = 0; index < 4; index++) await round();
+    expect(order).toEqual([
+      "round:read-only",
+      "round:read-only",
+      "invalidate:reset",
+      "round:full",
+      "round:full",
+    ]);
   });
 });

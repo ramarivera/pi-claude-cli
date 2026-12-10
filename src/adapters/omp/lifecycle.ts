@@ -31,6 +31,8 @@ export interface OmpSessionState {
   nativeKey: string;
   key: string;
   disposable: boolean;
+  /** The host-selected tool mode the resident Claude session runs with. */
+  toolMode?: "full" | "read-only";
 }
 class OmpProviderState implements ProviderSessionState {
   constructor(

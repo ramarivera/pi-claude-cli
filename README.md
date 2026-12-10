@@ -100,7 +100,7 @@ registerOmpAdapter(api, {
 });
 ```
 
-A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. Changing the mode changes the session configuration, so the next round starts a new Claude session. `RuntimeSettings.toolMode` offers the same choice to other embedders.
+A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. When the mode changes, the adapter first ends the resident Claude session, so the next session starts from the host transcript (including an accepted live correction) under the new mode. `RuntimeSettings.toolMode` offers the same choice to other embedders.
 
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 

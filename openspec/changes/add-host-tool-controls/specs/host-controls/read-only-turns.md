@@ -12,4 +12,4 @@ A host SHALL be able to mark a round read-only. A read-only round SHALL offer Cl
 #### Scenario: Mode changes between rounds
 
 - **WHEN** the host returns `read-only` for one round and `full` for the next
-- **THEN** each round carries its own mode, and the next round starts a new Claude session with the new tool set
+- **THEN** each round carries its own mode, and the adapter ends the resident session before the changed round, so the new session starts from the host transcript, including an accepted correction

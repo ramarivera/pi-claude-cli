@@ -89,12 +89,6 @@ export function registerOmpAdapter(
           state.roundOwner = roundOwner;
           ownsRound = true;
           await state.cleanup;
-          generation = state.generation;
-          const signal = lifecycle.bindAbort(state, streamOptions.signal);
-          if (signal.aborted)
-            throw new Error("OMP provider round was aborted before it started");
-          // Synchronous on purpose: nothing may wait here before the
-          // first-event watchdog starts.
           const toolMode: unknown = options.toolMode?.({
             sessionId: state.hostSessionId,
             cwd: streamOptions.cwd ?? state.cwd,
@@ -106,6 +100,22 @@ export function registerOmpAdapter(
             toolMode !== "read-only"
           )
             throw new Error("Host tool mode must be full or read-only");
+          // A mode change ends the resident Claude session first, so the next
+          // session starts from the host transcript (including any accepted
+          // correction) under the new mode instead of failing its resume.
+          if (
+            toolMode !== undefined &&
+            state.toolMode !== undefined &&
+            state.toolMode !== toolMode
+          ) {
+            state.toolMode = undefined;
+            await lifecycle.invalidate(state, "reset");
+          }
+          if (toolMode !== undefined) state.toolMode = toolMode;
+          generation = state.generation;
+          const signal = lifecycle.bindAbort(state, streamOptions.signal);
+          if (signal.aborted)
+            throw new Error("OMP provider round was aborted before it started");
           const request = toRequest(
             model,
             context,
