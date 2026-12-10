@@ -89,6 +89,19 @@ Both entrypoints use the same environment settings. Restart/reload the extension
 
 Login mode rejects inherited API-key, auth-token, endpoint and cloud-provider overrides rather than silently changing authentication or billing. `CLAUDE_CONFIG_DIR` can select the official runtime's existing login configuration. API-key mode requires `ANTHROPIC_API_KEY`; `ANTHROPIC_BASE_URL` is optional in that mode. No token is copied into host auth storage.
 
+### Read-only turns
+
+An OMP extension that embeds the adapter can mark rounds read-only:
+
+```ts
+registerOmpAdapter(api, {
+  toolMode: ({ sessionId, cwd, model }) =>
+    planning(sessionId) ? "read-only" : "full",
+});
+```
+
+A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. Changing the mode changes the session configuration, so the next round starts a new Claude session. `RuntimeSettings.toolMode` offers the same choice to other embedders.
+
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 
 ## Verification

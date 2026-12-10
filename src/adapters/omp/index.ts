@@ -17,8 +17,21 @@ import type { ClaudeRuntime } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
 import { projectRound } from "./stream.js";
 
+/** What a host knows when it picks a round's tool mode. */
+export interface ToolModeContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
+  /**
+   * Picks each round's tool mode. `read-only` limits Claude Code's own tools
+   * to Read, Glob and Grep with its `plan` permission mode. Changing the mode
+   * starts a new Claude session for the next round. Default `full`.
+   */
+  toolMode?: (context: ToolModeContext) => "full" | "read-only";
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
@@ -80,11 +93,29 @@ export function registerOmpAdapter(
           const signal = lifecycle.bindAbort(state, streamOptions.signal);
           if (signal.aborted)
             throw new Error("OMP provider round was aborted before it started");
+          // Synchronous on purpose: nothing may wait here before the
+          // first-event watchdog starts.
+          const toolMode: unknown = options.toolMode?.({
+            sessionId: state.hostSessionId,
+            cwd: streamOptions.cwd ?? state.cwd,
+            model: model.id,
+          });
+          if (
+            toolMode !== undefined &&
+            toolMode !== "full" &&
+            toolMode !== "read-only"
+          )
+            throw new Error("Host tool mode must be full or read-only");
           const request = toRequest(
             model,
             context,
             { ...streamOptions, signal },
-            configuration,
+            toolMode
+              ? {
+                  ...configuration,
+                  settings: { ...configuration.settings, toolMode },
+                }
+              : configuration,
             { ...state.identity },
             state.cwd,
           );

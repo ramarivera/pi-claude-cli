@@ -156,6 +156,11 @@ export interface RuntimeSettings {
   userMcpServers: readonly UserMcpServer[];
   forwardSubagentText?: boolean;
   settingSources?: readonly ("user" | "project" | "local")[];
+  /**
+   * `read-only`: only the enabled Read, Glob and Grep native tools, no user MCP
+   * servers, and Claude Code's `plan` permission mode. Default `full`.
+   */
+  toolMode?: "full" | "read-only";
 }
 
 export interface ActiveSteeringClaim {
