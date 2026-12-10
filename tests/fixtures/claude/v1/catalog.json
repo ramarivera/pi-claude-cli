@@ -1764,6 +1764,18 @@
           },
           "expected": [
             {
+              "type": "native_tool_use",
+              "call": {
+                "type": "tool_call",
+                "id": "child-tool",
+                "name": "mcp__host__read",
+                "arguments": {
+                  "path": "fixture.txt"
+                }
+              },
+              "owner": "subagent"
+            },
+            {
               "type": "observation",
               "family": "tool-progress",
               "data": {
@@ -1925,6 +1937,18 @@
           },
           "expected": [
             {
+              "type": "native_tool_use",
+              "call": {
+                "type": "tool_call",
+                "id": "claude-tool",
+                "name": "Read",
+                "arguments": {
+                  "file_path": "fixture.txt"
+                }
+              },
+              "owner": "claude"
+            },
+            {
               "type": "observation",
               "data": {
                 "owner": "claude",
@@ -1932,11 +1956,31 @@
               }
             },
             {
+              "type": "native_tool_use",
+              "call": {
+                "type": "tool_call",
+                "id": "user-tool",
+                "name": "mcp__external__read",
+                "arguments": {}
+              },
+              "owner": "claude"
+            },
+            {
               "type": "observation",
               "data": {
                 "owner": "claude",
                 "tool_use_id": "user-tool"
               }
+            },
+            {
+              "type": "native_tool_use",
+              "call": {
+                "type": "tool_call",
+                "id": "inactive-tool",
+                "name": "mcp__host__inactive",
+                "arguments": {}
+              },
+              "owner": "claude"
             },
             {
               "type": "observation",
