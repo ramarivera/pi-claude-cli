@@ -1,4 +1,6 @@
-import { chmod } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -975,4 +977,58 @@ describe("SDK external executable user MCP delivery policy", () => {
     ).rejects.toThrow("version probe failed");
     expect(loadSdk).not.toHaveBeenCalled();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "enforces a hard deadline and kills a SIGTERM-ignoring executable during the version probe",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "pcc-sdk-probe-"));
+      const pidFile = join(dir, "probe.pid");
+      const stub = join(dir, "hang-claude.mjs");
+      await writeFile(
+        stub,
+        `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => {}, 30000);
+`,
+        { mode: 0o755 },
+      );
+      let recordedPid: number | undefined;
+      try {
+        const loadSdk = vi.fn(async () => ({ query: transport().query }));
+        const r = request();
+        r.identity.cwd = dir;
+        r.settings.userMcpServers = [userMcpServer];
+        const startedAt = Date.now();
+        await expect(
+          createSdkDriver({
+            loadSdk,
+            environment: cleanEnvironment,
+            executable: stub,
+            normalizerFactory,
+            shutdownTimeoutMs: 500,
+          }).openSession(r),
+        ).rejects.toThrow("version probe failed");
+        expect(Date.now() - startedAt).toBeLessThan(3000);
+        expect(loadSdk).not.toHaveBeenCalled();
+        const rawPid = await readFile(pidFile, "utf8");
+        expect(rawPid.trim()).toMatch(/^\d+$/);
+        recordedPid = Number(rawPid.trim());
+        await vi.waitFor(() => {
+          expect(() => process.kill(recordedPid!, 0)).toThrow();
+        });
+      } finally {
+        if (recordedPid) {
+          try {
+            process.kill(recordedPid, "SIGKILL");
+          } catch {
+            /* already exited */
+          }
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    4000,
+  );
 });

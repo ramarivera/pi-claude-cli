@@ -41,35 +41,64 @@ function resolveExternalExecutableMcpDelivery(
   timeout: number,
 ): Promise<Options["mcpServersDelivery"]> {
   return new Promise((resolve, reject) => {
-    execFile(
+    let settled = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const child = execFile(
       executable,
       ["--version"],
-      { cwd, env, timeout, maxBuffer: 16384 },
+      { cwd, env, timeout, killSignal: "SIGKILL", maxBuffer: 16384 },
       (error, stdout) => {
         if (error) {
-          reject(
-            new Error(
-              `Claude executable version probe failed for SDK user MCP server delivery (${error.code ?? "spawn"})`,
+          settle(() =>
+            reject(
+              new Error(
+                `Claude executable version probe failed for SDK user MCP server delivery (${error.code ?? "spawn"})`,
+              ),
             ),
           );
           return;
         }
         const version = parseClaudeVersionOutput(stdout);
         if (!version) {
-          reject(
-            new Error(
-              "Cannot determine Claude executable version for SDK user MCP server delivery; malformed stable release version",
+          settle(() =>
+            reject(
+              new Error(
+                "Cannot determine Claude executable version for SDK user MCP server delivery; malformed stable release version",
+              ),
             ),
           );
           return;
         }
-        resolve(
-          compareStableVersions(version, INITIALIZE_MCP_SERVERS_MIN_VERSION) < 0
-            ? "argv"
-            : undefined,
+        settle(() =>
+          resolve(
+            compareStableVersions(version, INITIALIZE_MCP_SERVERS_MIN_VERSION) <
+              0
+              ? "argv"
+              : undefined,
+          ),
         );
       },
     );
+    const timer = setTimeout(() => {
+      settle(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* Process may have already exited. */
+        }
+        reject(
+          new Error(
+            "Claude executable version probe failed for SDK user MCP server delivery (ETIMEDOUT)",
+          ),
+        );
+      });
+    }, timeout);
+    timer.unref?.();
   });
 }
 
