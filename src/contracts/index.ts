@@ -534,6 +534,8 @@ export interface DriverFactoryOptions {
   normalizerFactory?: ClaudeEventNormalizerFactory;
   executable?: string;
   environment?: Readonly<Record<string, string | undefined>>;
+  /** When false, spawn with only the provided environment entries instead of inheriting process.env. Default: true. */
+  inheritEnvironment?: boolean;
   shutdownTimeoutMs?: number;
   /** Optional hook to wrap or supervise the spawned Claude process on both transports. */
   spawnProcess?: ProcessSpawner;
