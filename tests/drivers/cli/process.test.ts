@@ -263,6 +263,15 @@ describe("CLI resident process (offline child double)", () => {
     );
   });
   it("keeps long native tool instructions beyond Claude's default MCP description limit", async () => {
+    const shortRun = await open();
+    await prompt(shortRun.session, "offline default description floor");
+    await until(shortRun.iterator, (event) => event.type === "turn_end");
+    expect(
+      JSON.parse(await readFile(shortRun.receipt, "utf8")).environment
+        .maxMcpDescriptionLength,
+    ).toBe("4096");
+    await shortRun.session.close();
+
     const r = request();
     r.tools = r.tools.map((tool) => ({
       ...tool,
@@ -340,6 +349,8 @@ describe("CLI resident process (offline child double)", () => {
         "--strict-mcp-config",
         "--input-format",
         "stream-json",
+        "--permission-mode",
+        "default",
         "--permission-prompt-tool",
         "stdio",
         "--model",

@@ -71,7 +71,7 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
       if (request.settings.effort !== undefined)
         env.CLAUDE_CODE_EFFORT_LEVEL = request.settings.effort;
       env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(
-        Math.max(2048, ...request.tools.map((tool) => tool.description.length)),
+        Math.max(4096, ...request.tools.map((tool) => tool.description.length)),
       );
       if (request.settings.maxOutputTokens !== undefined)
         env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(
@@ -213,6 +213,7 @@ class SdkSession implements ClaudeDriverSession {
       settingSources: request.settings.settingSources
         ? [...request.settings.settingSources]
         : [],
+      permissionMode: "default",
       tools: [...request.settings.claudeTools],
       strictMcpConfig: true,
       mcpServers,

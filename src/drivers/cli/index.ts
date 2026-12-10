@@ -77,9 +77,9 @@ function environment(
   env.MCP_TOOL_TIMEOUT = String(request.settings.toolResultTimeoutMs);
   if (request.settings.effort !== undefined)
     env.CLAUDE_CODE_EFFORT_LEVEL = request.settings.effort;
-  // Claude 2.1.280 otherwise truncates native MCP instructions at 2048 characters.
+  // Claude 2.1.280 truncated MCP descriptions at 2048 chars; 2.1.296 raised the default to 4096.
   env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(
-    Math.max(2048, ...request.tools.map((tool) => tool.description.length)),
+    Math.max(4096, ...request.tools.map((tool) => tool.description.length)),
   );
   if (request.settings.maxOutputTokens !== undefined)
     env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(
@@ -427,6 +427,8 @@ class CliSession implements ClaudeDriverSession {
       "stream-json",
       "--verbose",
       "--include-partial-messages",
+      "--permission-mode",
+      "default",
       "--permission-prompt-tool",
       "stdio",
       "--system-prompt-file",

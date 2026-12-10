@@ -284,6 +284,11 @@ describe("official SDK query (offline doubles)", () => {
     expect(t.options.env?.CLAUDE_CODE_EFFORT_LEVEL).toBe("high");
   });
   it("keeps long native tool instructions beyond Claude's default MCP description limit", async () => {
+    const shortRun = await open();
+    expect(shortRun.t.options.env?.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH).toBe(
+      "4096",
+    );
+
     const r = request();
     r.tools = [
       {
@@ -354,6 +359,7 @@ describe("official SDK query (offline doubles)", () => {
       maxTurns: 3,
       maxBudgetUsd: 0.1,
       tools: [],
+      permissionMode: "default",
       settingSources: [],
       strictMcpConfig: true,
       includePartialMessages: true,

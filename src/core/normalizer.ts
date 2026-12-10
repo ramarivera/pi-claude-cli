@@ -730,6 +730,7 @@ export function createClaudeEventNormalizer(
           },
         ];
       }
+      if (data.type === "keep_alive") return [];
       if (data.type === "user") return [observe("user-input", "user", data, a)];
       if (data.type === "rate_limit_event")
         return [observe("rate-limit", "rate_limit_event", data, a)];
@@ -783,6 +784,7 @@ export function createClaudeEventNormalizer(
             "memory_recall",
             "active_goal",
             "mirror_error",
+            "session_writes_lost",
           ].includes(subtype)
         )
           return [observe("status", subtype, data, a)];

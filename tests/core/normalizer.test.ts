@@ -1045,4 +1045,52 @@ describe("shared Claude normalizer (offline)", () => {
       },
     });
   });
+
+  it("ignores keep_alive frames, maps session_writes_lost to status, and preserves ephemeral cache modelUsage fields", () => {
+    const n = make();
+    expect(n.normalize({ type: "keep_alive" })).toEqual([]);
+    expect(
+      n.normalize({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "ENOSPC",
+        lost: ["transcript"],
+        transcript_session_ids: ["session-1"],
+        session_id: "session-1",
+      }),
+    ).toMatchObject([
+      {
+        type: "observation",
+        family: "status",
+        subtype: "session_writes_lost",
+        data: { error_code: "ENOSPC", lost: ["transcript"] },
+      },
+    ]);
+    expect(
+      n.normalize(
+        result({
+          modelUsage: {
+            "claude-sonnet-4-6": {
+              inputTokens: 120,
+              outputTokens: 17,
+              cacheReadInputTokens: 30,
+              cacheCreationInputTokens: 45,
+              cacheCreationEphemeral5mInputTokens: 25,
+              cacheCreationEphemeral1hInputTokens: 20,
+            },
+          },
+        }),
+      )[0],
+    ).toMatchObject({
+      type: "turn_end",
+      usage: {
+        modelUsage: {
+          "claude-sonnet-4-6": {
+            cacheCreationEphemeral5mInputTokens: 25,
+            cacheCreationEphemeral1hInputTokens: 20,
+          },
+        },
+      },
+    });
+  });
 });
