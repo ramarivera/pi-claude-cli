@@ -393,6 +393,7 @@ export function createClaudeEventNormalizer(
         // or used by a subagent: never projected or reported as native.
         if (
           options.nativeToolCalls === "host" &&
+          options.nativeTools?.includes(name) &&
           !a.parentToolUseId &&
           !a.agentId &&
           !name.startsWith(prefix)

@@ -165,3 +165,126 @@ describe("SDK PreToolUse under projection", () => {
     });
   });
 });
+
+describe("projection eligibility and host policy", () => {
+  const gated = (): DriverSessionRequest => {
+    const r = request();
+    return { ...r, settings: { ...r.settings, nativeToolGate: true } };
+  };
+
+  it("CLI: asks the policy first and projects only an allowed call", async () => {
+    const sent: { response?: { response?: unknown } }[] = [];
+    const events: UnsequencedClaudeDriverEvent[] = [];
+    const controls = new ControlChannel(
+      gated(),
+      async (packet) => {
+        sent.push(packet as { response?: { response?: unknown } });
+      },
+      (event) => events.push(event),
+      () => {},
+    );
+    const projected: HostToolCall[] = [];
+    controls.projectNativeCall = async (call) => {
+      projected.push(call);
+      return { behavior: "allow" };
+    };
+    for (const id of ["p1", "p2"])
+      controls.handle({
+        type: "control_request",
+        request_id: id,
+        request: {
+          subtype: "hook_callback",
+          callback_id: NATIVE_TOOL_GATE_CALLBACK,
+          tool_use_id: `toolu_${id}`,
+          input: { ...hookInput(), tool_use_id: `toolu_${id}` },
+        },
+      });
+    expect(events.map((e) => e.type)).toEqual([
+      "interaction_request",
+      "interaction_request",
+    ]);
+    expect(projected).toEqual([]);
+    await controls.answer({
+      kind: "tool-use",
+      requestId: "p1",
+      decision: { behavior: "deny", message: "policy says no" },
+    });
+    await controls.answer({
+      kind: "tool-use",
+      requestId: "p2",
+      decision: { behavior: "allow" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(projected.map((call) => call.id)).toEqual(["toolu_p2"]);
+    expect(sent.map((packet) => packet.response?.response)).toEqual([
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "policy says no",
+        },
+      },
+      allow,
+    ]);
+  });
+
+  it("CLI: leaves tools outside the enabled native list unprojected", async () => {
+    const sent: unknown[] = [];
+    const controls = new ControlChannel(
+      request(),
+      async (packet) => {
+        sent.push(packet);
+      },
+      () => {},
+      () => {},
+    );
+    let projected = false;
+    controls.projectNativeCall = async () => {
+      projected = true;
+      return { behavior: "allow" };
+    };
+    controls.handle({
+      type: "control_request",
+      request_id: "u1",
+      request: {
+        subtype: "hook_callback",
+        callback_id: NATIVE_TOOL_GATE_CALLBACK,
+        tool_use_id: "toolu_u1",
+        input: {
+          ...hookInput(),
+          tool_name: "mcp__catalog__lookup",
+          tool_use_id: "toolu_u1",
+        },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(projected).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("SDK: a policy denial stops the call before it is projected", async () => {
+    const projected = new ProjectedNativeCalls();
+    const announced: HostToolCall[] = [];
+    const deny = {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse" as const,
+        permissionDecision: "deny" as const,
+        permissionDecisionReason: "policy says no",
+      },
+    };
+    expect(
+      await nativeToolHook(
+        {
+          request: gated(),
+          projected,
+          emit: (call) => announced.push(call),
+          park: async () => deny,
+        },
+        hookInput(),
+        "toolu_1",
+        new AbortController().signal,
+      ),
+    ).toEqual(deny);
+    expect(announced).toEqual([]);
+  });
+});

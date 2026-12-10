@@ -23,7 +23,6 @@ import { sdkEnvironment } from "./auth.js";
 import { AsyncQueue, withinDeadline } from "./queue.js";
 import { HostMcpBridge, HOST_MCP_NAME } from "./host-mcp.js";
 import { jsonObject } from "./json.js";
-import { preToolUseOutput } from "../native-tool-gate.js";
 import { ProjectedNativeCalls } from "../native-tool-calls.js";
 import { nativeToolHook } from "./native-tool-hook.js";
 import { sdkError } from "./diagnostics.js";
@@ -94,7 +93,10 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
         hostMcpServerName: "host",
         requestedModel: request.model,
         ...(request.settings.nativeToolCalls === "host"
-          ? { nativeToolCalls: "host" as const }
+          ? {
+              nativeToolCalls: "host" as const,
+              nativeTools: request.settings.claudeTools,
+            }
           : {}),
       });
       const query =

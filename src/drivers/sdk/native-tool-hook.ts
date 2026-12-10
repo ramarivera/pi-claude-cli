@@ -48,7 +48,17 @@ export async function nativeToolHook(
     return preToolUseOutput({ behavior: "allow" });
   const subagent =
     typeof (input as { agent_id?: unknown }).agent_id === "string";
-  if (request.settings.nativeToolCalls === "host" && !subagent)
+  const projected =
+    request.settings.nativeToolCalls === "host" &&
+    !subagent &&
+    request.settings.claudeTools.includes(input.tool_name);
+  // A configured host policy decides first; only an allowed call reaches the
+  // host's own tool pipeline.
+  if (projected && request.settings.nativeToolGate) {
+    const decided = await askPolicy(context, input, id, signal);
+    if (!allowed(decided)) return decided;
+  }
+  if (projected)
     return preToolUseOutput(
       await context.projected.park(
         {
@@ -63,6 +73,22 @@ export async function nativeToolHook(
     );
   if (!request.settings.nativeToolGate)
     return preToolUseOutput({ behavior: "allow" });
+  return askPolicy(context, input, id, signal);
+}
+
+function allowed(output: HookJSONOutput): boolean {
+  const specific = (output as { hookSpecificOutput?: unknown })
+    .hookSpecificOutput as { permissionDecision?: unknown } | undefined;
+  return specific?.permissionDecision === "allow";
+}
+
+/** The host policy's `tool-use` decision for one native call. */
+function askPolicy(
+  context: NativeToolHookContext,
+  input: Extract<HookInput, { hook_event_name: "PreToolUse" }>,
+  id: string,
+  signal: AbortSignal,
+): Promise<HookJSONOutput> {
   return context.park(
     `pretooluse-${id}`,
     "tool-use",

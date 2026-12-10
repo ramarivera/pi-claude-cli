@@ -482,7 +482,10 @@ class CliSession implements ClaudeDriverSession {
       hostMcpServerName: HOST_SERVER,
       requestedModel: this.request.model,
       ...(this.request.settings.nativeToolCalls === "host"
-        ? { nativeToolCalls: "host" as const }
+        ? {
+            nativeToolCalls: "host" as const,
+            nativeTools: this.request.settings.claudeTools,
+          }
         : {}),
     });
     const frames = new JsonLines((packet) => {

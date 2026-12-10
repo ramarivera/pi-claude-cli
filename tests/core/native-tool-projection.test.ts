@@ -19,7 +19,7 @@ describe("normalizer projection of native tool use", () => {
       tools: [],
       hostMcpServerName: "host",
       requestedModel: "model",
-      ...(nativeToolCalls ? { nativeToolCalls } : {}),
+      ...(nativeToolCalls ? { nativeToolCalls, nativeTools: ["Bash"] } : {}),
     });
   const frame = (parent: string | null) => ({
     type: "assistant",
@@ -51,6 +51,30 @@ describe("normalizer projection of native tool use", () => {
     expect(events.find((e) => e.type === "native_tool_use")).toMatchObject({
       call: { id: "t1", name: "Bash" },
     });
+  });
+
+  it("leaves user MCP and other non-enabled tools on Claude's own path", () => {
+    const events = normalizer("host").normalize({
+      ...frame(null),
+      message: {
+        ...frame(null).message,
+        content: [
+          {
+            type: "tool_use",
+            id: "u1",
+            name: "mcp__catalog__lookup",
+            input: {},
+          },
+          { type: "tool_use", id: "w1", name: "WebFetch", input: { url: "x" } },
+        ],
+      },
+    });
+    expect(events.some((e) => e.type === "assistant_snapshot")).toBe(false);
+    expect(
+      events
+        .filter((e) => e.type === "native_tool_use")
+        .map((e) => (e.type === "native_tool_use" ? e.call.name : "")),
+    ).toEqual(["mcp__catalog__lookup", "WebFetch"]);
   });
 
   it("leaves subagent calls and the default unprojected", () => {
@@ -226,5 +250,127 @@ describe("runtime projection of native calls", () => {
     await expect(runtime.releaseNativeToolCall!("missing")).rejects.toThrow(
       "No projected native call missing is waiting",
     );
+  });
+
+  it("keeps Claude's final answer when it arrives before the host acknowledges an early release", async () => {
+    const { value, sessions } = driver();
+    const runtime = createClaudeRuntime({ driver: value });
+    const first: ClaudeRoundEvent[] = [];
+    const done = (async () => {
+      for await (const event of runtime.streamRound(round)) first.push(event);
+    })();
+    await vi.waitFor(() => expect(sessions).toHaveLength(1));
+    const session = sessions[0]!;
+    session.emit({ type: "message_start", messageId: "m1" });
+    session.emit({
+      type: "content_start",
+      messageId: "m1",
+      index: 0,
+      content: projectedCall,
+    });
+    session.emit({ type: "content_end", messageId: "m1", index: 0 });
+    session.emit({
+      type: "native_tool_use",
+      call: { ...projectedCall, name: "Bash" },
+      owner: "claude",
+    });
+    session.emit({
+      type: "message_end",
+      messageId: "m1",
+      stopReason: "tool_use",
+    });
+    session.emit({ type: "host_tool_request", call: projectedCall });
+    await done;
+    const released = runtime.releaseNativeToolCall!("toolu_1");
+    await vi.waitFor(() => expect(session.delivered).toHaveLength(1));
+    session.emit({
+      type: "native_tool_result",
+      toolUseId: "toolu_1",
+      content: [{ type: "text", text: "hi" }],
+      isError: false,
+    });
+    const result = await released;
+    // Claude finishes before the host's next round arrives.
+    session.emit({ type: "message_start", messageId: "m2" });
+    session.emit({
+      type: "content_start",
+      messageId: "m2",
+      index: 0,
+      content: { type: "text", text: "final answer" },
+    });
+    session.emit({ type: "content_end", messageId: "m2", index: 0 });
+    session.emit({
+      type: "message_end",
+      messageId: "m2",
+      stopReason: "end_turn",
+    });
+    session.emit({
+      type: "turn_end",
+      status: "success",
+      subtype: "success",
+      isError: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second: ClaudeRoundEvent[] = [];
+    const ack = { ...result, toolName: "claude_bash" };
+    for await (const event of runtime.streamRound({
+      ...round,
+      roundId: "r2",
+      transcript: [
+        { role: "user", content: [{ type: "text", text: "go" }] },
+        { role: "assistant", content: [projectedCall], stopReason: "toolUse" },
+        { role: "tool_result", ...ack },
+      ],
+      input: { kind: "tool-results", results: [ack] },
+    }))
+      second.push(event);
+    expect(second.at(-1)).toMatchObject({
+      type: "round_end",
+      reason: "stop",
+      content: [{ type: "text", text: "final answer" }],
+    });
+    await runtime.closeAll();
+  });
+
+  it("allows a call whose hook hasn't parked yet when the host's next round delivers it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { value, sessions } = driver();
+      const runtime = createClaudeRuntime({ driver: value });
+      const done = (async () => {
+        for await (const _event of runtime.streamRound(round));
+      })();
+      await vi.waitFor(() => expect(sessions).toHaveLength(1));
+      const session = sessions[0]!;
+      session.emit({
+        type: "native_tool_use",
+        call: { ...projectedCall, name: "Bash" },
+        owner: "claude",
+      });
+      await vi.advanceTimersByTimeAsync(5);
+      const released = runtime.releaseNativeToolCall!("toolu_1");
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(await released).toMatchObject({
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: expect.stringContaining("after the earlier calls"),
+          },
+        ],
+      });
+      expect(session.delivered).toEqual([]);
+      session.emit({
+        type: "turn_end",
+        status: "success",
+        subtype: "success",
+        isError: false,
+      });
+      await vi.advanceTimersByTimeAsync(5);
+      await runtime.closeAll();
+      await done.catch(() => {});
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

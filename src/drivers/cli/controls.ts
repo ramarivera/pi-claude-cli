@@ -298,16 +298,25 @@ export class ControlChannel {
     if (
       this.projectNativeCall &&
       this.session.settings.nativeToolCalls === "host" &&
-      !subagent
+      !subagent &&
+      this.session.settings.claudeTools.includes(name)
     ) {
-      void this.projectNativeCall({
+      const call: HostToolCall = {
         type: "tool_call",
         id: toolUseId,
         name: nativeToolCallName(name),
         arguments: input.tool_input as JsonObject,
-      })
-        .then((decision) => this.reply(id, preToolUseOutput(decision)))
-        .catch(() => this.fail("Projected tool hook write failed"));
+      };
+      // A configured host policy decides first; only an allowed call reaches
+      // the host's own tool pipeline (see answer()).
+      if (this.session.settings.nativeToolGate)
+        this.projectAfterPolicy.set(id, call);
+      else this.project(id, call);
+      if (!this.session.settings.nativeToolGate) return;
+    } else if (!this.session.settings.nativeToolGate) {
+      void this.reply(id, preToolUseOutput({ behavior: "allow" })).catch(() =>
+        this.fail("Native tool hook write failed"),
+      );
       return;
     }
     if (!this.session.settings.nativeToolGate) {
@@ -326,6 +335,13 @@ export class ControlChannel {
   }
   /** Set by the driver when native calls are projected to the host. */
   projectNativeCall?: (call: HostToolCall) => Promise<NativeToolDecision>;
+  /** Hook requests whose policy-allowed call is then projected. */
+  private readonly projectAfterPolicy = new Map<string, HostToolCall>();
+  private project(id: string, call: HostToolCall): void {
+    void this.projectNativeCall!(call)
+      .then((decision) => this.reply(id, preToolUseOutput(decision)))
+      .catch(() => this.fail("Projected tool hook write failed"));
+  }
   private park(request: InteractionRequest): void {
     if (this.interactions.size >= 1024)
       throw new Error("Pending interaction limit exceeded");
@@ -352,6 +368,7 @@ export class ControlChannel {
   }
   /** A native call is never left to run because its host decision is missing. */
   private refuse(request: InteractionRequest, reason: string): Promise<void> {
+    this.projectAfterPolicy.delete(request.requestId);
     return request.kind === "tool-use"
       ? this.reply(
           request.requestId,
@@ -402,9 +419,18 @@ export class ControlChannel {
     this.interactions.delete(response.requestId);
     if (response.kind === "unsupported")
       await this.refuse(pending.request, response.error);
-    else if (response.kind === "tool-use")
-      await this.reply(response.requestId, preToolUseOutput(response.decision));
-    else await this.reply(response.requestId, response.decision as JsonObject);
+    else if (response.kind === "tool-use") {
+      const call = this.projectAfterPolicy.get(response.requestId);
+      this.projectAfterPolicy.delete(response.requestId);
+      if (call && response.decision.behavior === "allow")
+        this.project(response.requestId, call);
+      else
+        await this.reply(
+          response.requestId,
+          preToolUseOutput(response.decision),
+        );
+    } else
+      await this.reply(response.requestId, response.decision as JsonObject);
   }
   async cancelInteractions(reason: string): Promise<void> {
     const pending = [...this.interactions];

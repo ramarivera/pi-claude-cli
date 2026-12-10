@@ -337,6 +337,9 @@ function acknowledgesMessage(
 }
 
 /** The selected driver is the only transport; no cross-driver retry or global state. */
+/** How long a host's early release waits for Claude's hook to park. */
+const NATIVE_PARK_GRACE_MS = 2000;
+
 export function createClaudeRuntime(
   options: ClaudeRuntimeOptions,
 ): ClaudeRuntime {
@@ -462,6 +465,8 @@ export function createClaudeRuntime(
 
   const decisions = new WeakMap<Session, NativeToolDecisions>();
   const nativeResults = new NativeResultWaiters();
+  /** Projected native calls already allowed early; the host acknowledges them in its next round. */
+  const releasedNative = new Set<string>();
   const nativeCallsOn = (session: Session) =>
     session.request.settings.nativeToolCalls === "host";
   const decisionsFor = (session: Session): NativeToolDecisions => {
@@ -494,6 +499,8 @@ export function createClaudeRuntime(
     decisions.get(session)?.cancelAll();
     for (const id of session.parked.keys())
       nativeResults.fail(id, "Claude session closed");
+    for (const id of session.completedProposals.keys())
+      releasedNative.delete(id);
     session.active?.admissionStop?.abort();
     clearTimeout(session.queuedSteering?.timer);
     clearTimeout(session.continuation?.timer);
@@ -1044,8 +1051,12 @@ export function createClaudeRuntime(
         return;
       }
       if (event.type === "turn_end") {
+        const awaitingAck =
+          !child &&
+          [...session.parked.keys()].some((id) => releasedNative.has(id));
         if (
           !child &&
+          !awaitingAck &&
           (session.parked.size ||
             [...session.completedProposals.values()].some(
               (proposal) =>
@@ -1059,7 +1070,7 @@ export function createClaudeRuntime(
           );
           void dispose(session).catch(() => {});
         }
-        if (session.queuedSteering && !child) {
+        if ((session.queuedSteering || awaitingAck) && !child) {
           if (session.backlog.length >= 256)
             reject(
               session,
@@ -1272,7 +1283,9 @@ export function createClaudeRuntime(
         if (
           [...session.completedProposals.values()].some(
             (proposal) =>
-              !proposal.dispatched || !session.delivered.has(proposal.call.id),
+              !releasedNative.has(proposal.call.id) &&
+              (!proposal.dispatched ||
+                !session.delivered.has(proposal.call.id)),
           )
         ) {
           abort(
@@ -1652,21 +1665,44 @@ export function createClaudeRuntime(
 
   return {
     async releaseNativeToolCall(toolUseId, signal) {
-      for (const session of sessions.values()) {
-        const parked = session.parked.get(toolUseId);
-        if (!parked || !nativeResults.isProjected(toolUseId)) continue;
-        const result = nativeResults.wait(toolUseId, signal);
-        await session.driver.deliverToolResults([
-          {
+      if (!nativeResults.isProjected(toolUseId))
+        throw new Error(`No projected native call ${toolUseId} is waiting`);
+      // Claude may hold a later call of a batch until an earlier host result
+      // arrives, which the host only sends in its next round. Wait briefly for
+      // the hook; otherwise the call is allowed when that round delivers the
+      // host's result, and Claude's own result follows in the conversation.
+      const deadline = Date.now() + NATIVE_PARK_GRACE_MS;
+      for (;;) {
+        for (const session of sessions.values()) {
+          const parked = session.parked.get(toolUseId);
+          if (!parked) continue;
+          const result = nativeResults.wait(toolUseId, signal);
+          releasedNative.add(toolUseId);
+          await session.driver.deliverToolResults([
+            {
+              toolCallId: toolUseId,
+              toolName: parked.call.name,
+              content: [{ type: "text", text: "Allowed by the host" }],
+              isError: false,
+            },
+          ]);
+          return { ...(await result), toolName: parked.call.name };
+        }
+        if (signal?.aborted) throw new Error("Native tool release was aborted");
+        if (Date.now() >= deadline)
+          return {
             toolCallId: toolUseId,
-            toolName: parked.call.name,
-            content: [{ type: "text", text: "Allowed by the host" }],
+            toolName: "",
+            content: [
+              {
+                type: "text",
+                text: "Allowed. Claude runs this call after the earlier calls in its batch; its result follows in the conversation.",
+              },
+            ],
             isError: false,
-          },
-        ]);
-        return { ...(await result), toolName: parked.call.name };
+          };
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      throw new Error(`No projected native call ${toolUseId} is waiting`);
     },
     async *streamRound(request): AsyncGenerator<ClaudeRoundEvent> {
       let session: Session | undefined, round: Round | undefined;

@@ -510,6 +510,8 @@ export interface ClaudeEventNormalizerOptions {
   requestedModel: string;
   /** Project main-context native tool use as host `tool_call` content. */
   nativeToolCalls?: "host";
+  /** The native tools eligible for projection (the session's `claudeTools`). */
+  nativeTools?: readonly string[];
 }
 
 /** Shared CLI/SDK envelope translation; owns per-message block reconciliation state. */
