@@ -2,14 +2,46 @@ import type {
   HostRoundRequest,
   InteractionRequest,
   InteractionResponse,
+  NativeToolDecisionRequest,
   NativeToolPolicy,
 } from "../contracts/index.js";
 
+type ToolUseRequest = Extract<InteractionRequest, { kind: "tool-use" }>;
+
+/** MCP credentials stay with the driver; the policy sees only their names. */
+function policyRound(
+  round: HostRoundRequest,
+): NativeToolDecisionRequest["round"] {
+  const {
+    auth: _auth,
+    signal: _signal,
+    activeSteering: _steering,
+    ...context
+  } = round;
+  const redact = (values?: Readonly<Record<string, string>>) =>
+    values &&
+    Object.fromEntries(Object.keys(values).map((name) => [name, "[redacted]"]));
+  return {
+    ...context,
+    settings: {
+      ...context.settings,
+      userMcpServers: context.settings.userMcpServers.map((server) => ({
+        name: server.name,
+        config:
+          server.config.type === "stdio"
+            ? { ...server.config, env: redact(server.config.env) }
+            : { ...server.config, headers: redact(server.config.headers) },
+      })),
+    },
+  };
+}
+
 /** The host's policy decides; a missing policy, a throw or a malformed answer denies. */
 export async function decideNativeTool(
-  request: Extract<InteractionRequest, { kind: "tool-use" }>,
+  request: ToolUseRequest,
   round: HostRoundRequest,
   policy: NativeToolPolicy | undefined,
+  signal: AbortSignal = new AbortController().signal,
 ): Promise<InteractionResponse> {
   const deny = (message: string): InteractionResponse => ({
     kind: "tool-use",
@@ -17,21 +49,18 @@ export async function decideNativeTool(
     decision: { behavior: "deny", message },
   });
   if (!policy) return deny("No host tool policy is configured");
-  const {
-    auth: _auth,
-    signal: _signal,
-    activeSteering: _steering,
-    ...context
-  } = round;
   try {
-    const decision = await policy({
-      call: {
-        id: request.toolUseId,
-        name: request.toolName,
-        input: structuredClone(request.input),
+    const decision = await policy(
+      {
+        call: {
+          id: request.toolUseId,
+          name: request.toolName,
+          input: structuredClone(request.input),
+        },
+        round: policyRound(round),
       },
-      round: context,
-    });
+      signal,
+    );
     if (decision?.behavior === "allow")
       return {
         kind: "tool-use",
@@ -47,5 +76,44 @@ export async function decideNativeTool(
     return deny("The host tool policy returned no decision");
   } catch {
     return deny("The host tool policy failed");
+  }
+}
+
+/**
+ * Pending host decisions for one Claude session. A decision isn't part of the
+ * session's cleanup: when the driver cancels the interaction (its deadline,
+ * Claude cancelling the hook, or the session closing) the policy's signal is
+ * aborted and a late answer is dropped instead of being sent.
+ */
+export class NativeToolDecisions {
+  private readonly pending = new Map<string, AbortController>();
+
+  constructor(
+    private readonly policy: NativeToolPolicy | undefined,
+    /** Sends a live decision; its own write failures still fail the session. */
+    private readonly answer: (response: InteractionResponse) => void,
+  ) {}
+
+  start(request: ToolUseRequest, round: HostRoundRequest): void {
+    this.pending.get(request.requestId)?.abort();
+    const controller = new AbortController();
+    this.pending.set(request.requestId, controller);
+    void decideNativeTool(request, round, this.policy, controller.signal).then(
+      (response) => {
+        if (controller.signal.aborted) return;
+        this.pending.delete(request.requestId);
+        this.answer(response);
+      },
+    );
+  }
+
+  cancel(requestId: string): void {
+    this.pending.get(requestId)?.abort();
+    this.pending.delete(requestId);
+  }
+
+  cancelAll(): void {
+    for (const controller of this.pending.values()) controller.abort();
+    this.pending.clear();
   }
 }

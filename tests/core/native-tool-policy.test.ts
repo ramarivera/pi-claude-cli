@@ -20,6 +20,8 @@ class GateSession implements ClaudeDriverSession {
   private ended = false;
   private sequence = 0;
   readonly answers: InteractionResponse[] = [];
+  /** Like both drivers: an answer for a cancelled interaction is refused. */
+  readonly cancelled = new Set<string>();
   readonly events: AsyncIterable<ClaudeDriverEvent> = {
     [Symbol.asyncIterator]: () => ({
       next: async () => {
@@ -43,6 +45,8 @@ class GateSession implements ClaudeDriverSession {
   async submitPrompt(): Promise<void> {}
   async deliverToolResults(): Promise<void> {}
   async answerInteraction(response: InteractionResponse): Promise<void> {
+    if (this.cancelled.has(response.requestId))
+      throw new Error("Unknown, answered or canceled interaction request ID");
     this.answers.push(response);
   }
   async interrupt(): Promise<void> {}
@@ -114,7 +118,10 @@ const toolUse = (id: string, toolName = "Bash"): DriverEventPayload => ({
   },
 });
 
-async function run(policy?: NativeToolPolicy) {
+async function run(
+  policy?: NativeToolPolicy,
+  settings: Partial<HostRoundRequest["settings"]> = {},
+) {
   const driver = new GateDriver();
   const runtime = createClaudeRuntime({
     driver,
@@ -122,7 +129,11 @@ async function run(policy?: NativeToolPolicy) {
   });
   const events: ClaudeRoundEvent[] = [];
   const done = (async () => {
-    for await (const event of runtime.streamRound(round())) events.push(event);
+    for await (const event of runtime.streamRound({
+      ...round(),
+      settings: { ...round().settings, ...settings },
+    }))
+      events.push(event);
   })();
   await vi.waitFor(() => expect(driver.sessions).toHaveLength(1));
   const session = driver.sessions[0]!;
@@ -136,7 +147,7 @@ async function run(policy?: NativeToolPolicy) {
     await done;
     await runtime.closeAll();
   };
-  return { driver, session, finish, events };
+  return { driver, session, finish, events, runtime, done };
 }
 
 describe("host native tool policy", () => {
@@ -238,6 +249,95 @@ describe("host native tool policy", () => {
       kind: "permission",
       decision: { behavior: "allow" },
     });
+    await finish();
+  });
+
+  it("drops a late decision after the driver cancelled the call, without failing the round", async () => {
+    let approve: ((value: { behavior: "allow" }) => void) | undefined;
+    let aborted: AbortSignal | undefined;
+    const { session, finish, events } = await run(
+      (_request, signal) =>
+        new Promise((resolve) => {
+          aborted = signal;
+          approve = resolve;
+        }),
+    );
+    session.emit(toolUse("toolu_6"));
+    await vi.waitFor(() => expect(approve).toBeDefined());
+    session.cancelled.add("req-toolu_6");
+    session.emit({ type: "interaction_cancel", requestId: "req-toolu_6" });
+    await vi.waitFor(() => expect(aborted?.aborted).toBe(true));
+    approve?.({ behavior: "allow" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(session.answers).toEqual([]);
+    await finish();
+    expect(events.find((event) => event.type === "round_end")).toMatchObject({
+      reason: "stop",
+    });
+  });
+
+  it("doesn't let a policy that never answers block closing the session", async () => {
+    let aborted: AbortSignal | undefined;
+    const { session, runtime, done } = await run((_request, signal) => {
+      aborted = signal;
+      return new Promise<never>(() => {});
+    });
+    session.emit(toolUse("toolu_7"));
+    await vi.waitFor(() => expect(aborted).toBeDefined());
+    await runtime.closeAll();
+    await done.catch(() => {});
+    expect(aborted?.aborted).toBe(true);
+  });
+
+  it("shows the policy MCP server names but never their headers or environment values", async () => {
+    const seen: NativeToolDecisionRequest[] = [];
+    const { session, finish } = await run(
+      (request) => {
+        seen.push(request);
+        return { behavior: "allow" };
+      },
+      {
+        userMcpServers: [
+          {
+            name: "remote",
+            config: {
+              type: "http",
+              url: "https://example.invalid/mcp",
+              headers: { Authorization: "Bearer mcp-secret" },
+            },
+          },
+          {
+            name: "local",
+            config: {
+              type: "stdio",
+              command: "server",
+              env: { TOKEN: "env-secret" },
+            },
+          },
+        ],
+      },
+    );
+    session.emit(toolUse("toolu_8"));
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]?.round.settings.userMcpServers).toEqual([
+      {
+        name: "remote",
+        config: {
+          type: "http",
+          url: "https://example.invalid/mcp",
+          headers: { Authorization: "[redacted]" },
+        },
+      },
+      {
+        name: "local",
+        config: {
+          type: "stdio",
+          command: "server",
+          env: { TOKEN: "[redacted]" },
+        },
+      },
+    ]);
+    expect(JSON.stringify(seen)).not.toContain("secret");
     await finish();
   });
 });

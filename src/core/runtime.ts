@@ -21,7 +21,7 @@ import {
   type Usage,
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
-import { decideNativeTool } from "./native-tool-policy.js";
+import { NativeToolDecisions } from "./native-tool-policy.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -413,6 +413,17 @@ export function createClaudeRuntime(
       session.turnId = undefined;
   };
 
+  const decisions = new WeakMap<Session, NativeToolDecisions>();
+  const decisionsFor = (session: Session): NativeToolDecisions => {
+    let pending = decisions.get(session);
+    if (!pending) {
+      pending = new NativeToolDecisions(options.nativeToolPolicy, (response) =>
+        track(session, session.driver.answerInteraction(response)),
+      );
+      decisions.set(session, pending);
+    }
+    return pending;
+  };
   const track = (session: Session, operation: Promise<void>): void => {
     session.operations.add(operation);
     void operation
@@ -430,6 +441,7 @@ export function createClaudeRuntime(
   const dispose = (session: Session): Promise<void> => {
     if (session.closing) return session.closing;
     session.closed = true;
+    decisions.get(session)?.cancelAll();
     session.active?.admissionStop?.abort();
     clearTimeout(session.queuedSteering?.timer);
     clearTimeout(session.continuation?.timer);
@@ -922,6 +934,8 @@ export function createClaudeRuntime(
         return;
       }
     }
+    if (event.type === "interaction_cancel")
+      decisions.get(session)?.cancel(event.requestId);
     if (event.type === "interaction_request" && !replay) {
       if (
         !event.request.requestId ||
@@ -939,16 +953,13 @@ export function createClaudeRuntime(
         return;
       }
       const round = session.active?.request ?? session.request;
-      track(
-        session,
-        event.request.kind === "tool-use"
-          ? decideNativeTool(
-              event.request,
-              round,
-              options.nativeToolPolicy,
-            ).then((response) => session.driver.answerInteraction(response))
-          : session.driver.answerInteraction(permission(event.request, round)),
-      );
+      if (event.request.kind === "tool-use")
+        decisionsFor(session).start(event.request, round);
+      else
+        track(
+          session,
+          session.driver.answerInteraction(permission(event.request, round)),
+        );
     }
     if (
       !child &&

@@ -549,7 +549,7 @@ export type NativeToolDecision =
   | { behavior: "allow" }
   | { behavior: "deny"; message: string };
 
-/** One native tool call and the round it belongs to, without credentials. */
+/** One native tool call and its round, without credentials or MCP secrets. */
 export interface NativeToolDecisionRequest {
   call: { id: string; name: string; input: JsonObject };
   round: Omit<HostRoundRequest, "auth" | "signal" | "activeSteering">;
@@ -561,6 +561,8 @@ export interface NativeToolDecisionRequest {
  */
 export type NativeToolPolicy = (
   request: NativeToolDecisionRequest,
+  /** Aborted when the call no longer waits: deadline, cancellation or close. */
+  signal: AbortSignal,
 ) => NativeToolDecision | Promise<NativeToolDecision>;
 
 export interface ClaudeRuntimeOptions {
