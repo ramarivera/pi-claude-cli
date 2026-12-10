@@ -1,3 +1,5 @@
+import type { Readable, Writable } from "node:stream";
+
 /** The two hosts and two transports share only this versioned, data-only seam. */
 export const CONTRACT_VERSION = 1 as const;
 
@@ -11,6 +13,7 @@ export type JsonValue =
 export type JsonObject = { [key: string]: JsonValue };
 export type DriverKind = "cli" | "sdk";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type SystemPromptMode = "replace" | "append-preset";
 
 export interface TextContent {
   type: "text";
@@ -173,6 +176,8 @@ export interface RuntimeSettings {
   userMcpServers: readonly UserMcpServer[];
   forwardSubagentText?: boolean;
   settingSources?: readonly ("user" | "project" | "local")[];
+  /** "replace" (default) replaces Claude's system prompt; "append-preset" appends to the claude_code preset. */
+  systemPromptMode?: SystemPromptMode;
 }
 
 export interface ActiveSteeringClaim {
@@ -289,9 +294,17 @@ export interface Usage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  cacheCreationEphemeral5mInputTokens?: number;
+  cacheCreationEphemeral1hInputTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
   modelUsage?: JsonObject;
+}
+
+export interface CallUsage {
+  messageId: string;
+  model?: string;
+  usage: Usage;
 }
 
 export interface RuntimeError {
@@ -377,7 +390,7 @@ export type DriverEventPayload =
       mcpServers: readonly { name: string; status: string; source?: string }[];
       authSource?: string;
     }
-  | { type: "message_start"; messageId: string; model?: string }
+  | { type: "message_start"; messageId: string; model?: string; usage?: Usage }
   | {
       type: "content_start";
       messageId: string;
@@ -444,6 +457,7 @@ export type DriverEventPayload =
       resultText?: string;
       model?: string;
       usage?: Usage;
+      callUsage?: readonly CallUsage[];
       error?: RuntimeError;
     }
   | { type: "session_error"; error: RuntimeError }
@@ -483,6 +497,7 @@ export type ClaudeRoundEvent =
       pendingToolCallIds: readonly string[];
       model?: string;
       usage?: Usage;
+      callUsage?: readonly CallUsage[];
       error?: RuntimeError;
     };
 
@@ -506,12 +521,54 @@ export interface ClaudeDriver {
   openSession(request: DriverSessionRequest): Promise<ClaudeDriverSession>;
 }
 
+export interface SpawnProcessOptions {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string | undefined>;
+  signal: AbortSignal;
+}
+
+export interface SpawnedProcessHandle {
+  stdin: Writable;
+  stdout: Readable;
+  stderr?: Readable | null;
+  readonly pid?: number;
+  readonly killed: boolean;
+  readonly exitCode: number | null;
+  readonly signalCode?: NodeJS.Signals | null;
+  kill(signal: NodeJS.Signals): boolean;
+  on(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  once(event: "error", listener: (error: Error) => void): void;
+  off(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  off(event: "error", listener: (error: Error) => void): void;
+}
+
+export type ProcessSpawner = (
+  options: SpawnProcessOptions,
+) => SpawnedProcessHandle;
+
 export interface DriverFactoryOptions {
   /** Composition root supplies the shared production envelope normalizer. */
   normalizerFactory?: ClaudeEventNormalizerFactory;
   executable?: string;
   environment?: Readonly<Record<string, string | undefined>>;
+  /** When false, spawn with only the provided environment entries instead of inheriting process.env. Default: true. */
+  inheritEnvironment?: boolean;
   shutdownTimeoutMs?: number;
+  /** Optional hook to wrap or supervise the spawned Claude process on both transports. */
+  spawnProcess?: ProcessSpawner;
 }
 export type ClaudeDriverFactory = (
   options?: DriverFactoryOptions,

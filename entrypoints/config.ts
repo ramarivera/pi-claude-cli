@@ -5,6 +5,7 @@ import type {
   DriverKind,
   Effort,
   RuntimeSettings,
+  SystemPromptMode,
   UserMcpServer,
 } from "../src/contracts/index.js";
 
@@ -145,6 +146,15 @@ export function readRuntimeConfiguration(
   const forward = env.PI_CLAUDE_FORWARD_SUBAGENT_TEXT;
   if (forward !== undefined && forward !== "0" && forward !== "1")
     throw new Error("PI_CLAUDE_FORWARD_SUBAGENT_TEXT must be 0 or 1");
+  const systemPromptMode = env.PI_CLAUDE_SYSTEM_PROMPT_MODE || undefined;
+  if (
+    systemPromptMode !== undefined &&
+    systemPromptMode !== "replace" &&
+    systemPromptMode !== "append-preset"
+  )
+    throw new Error(
+      "PI_CLAUDE_SYSTEM_PROMPT_MODE must be replace or append-preset",
+    );
   return {
     driver,
     auth,
@@ -162,6 +172,9 @@ export function readRuntimeConfiguration(
       userMcpServers: userMcpServers(env.PI_CLAUDE_MCP_CONFIG),
       forwardSubagentText: forward === "1",
       settingSources: [],
+      ...(systemPromptMode
+        ? { systemPromptMode: systemPromptMode as SystemPromptMode }
+        : {}),
     },
     driverOptions: {
       executable: env.PI_CLAUDE_EXECUTABLE || undefined,
