@@ -100,6 +100,27 @@ function claudeUsageDetails(
   return Object.keys(details).length ? details : undefined;
 }
 
+export function notifyRoundUsage(
+  hook: ((report: OmpRoundUsage) => void) | undefined,
+  report: OmpRoundUsage,
+): void {
+  if (!hook) return;
+  try {
+    const result: unknown = hook(report);
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      "then" in result &&
+      typeof (result as { then?: unknown }).then === "function"
+    )
+      void Promise.resolve(result).catch(() => {
+        /* Usage observer failures must never disrupt provider settlement. */
+      });
+  } catch {
+    /* Usage observer failures must never disrupt provider settlement. */
+  }
+}
+
 /** Every call owns a native host stream; no module-level stream or session state. */
 export function projectRound(
   model: Model,
@@ -395,7 +416,7 @@ export function projectRound(
             ...(item.error ? { errorMessage: item.error.message } : {}),
           };
           usageReported = true;
-          observation.onRoundUsage?.({
+          notifyRoundUsage(observation.onRoundUsage, {
             roundId: item.roundId,
             reason: item.reason,
             model: message.model,
@@ -563,10 +584,13 @@ export function projectRound(
       }
       if (!usageReported) {
         usageReported = true;
-        observation.onRoundUsage?.({
+        notifyRoundUsage(observation.onRoundUsage, {
           roundId: request.roundId,
           reason,
           model: message.model,
+          ...(observedCalls.size
+            ? { callUsage: structuredClone([...observedCalls.values()]) }
+            : {}),
           costKnown: false,
         });
       }

@@ -900,4 +900,82 @@ describe("native OMP stream projection", () => {
       },
     ]);
   });
+
+  it("isolates synchronous and async onRoundUsage failures on normal and error terminals", async () => {
+    const syncThrowResult = await collect(
+      projectRound(
+        model,
+        request,
+        {},
+        runtime([
+          {
+            type: "round_end",
+            roundId: "round-sync-throw",
+            reason: "stop",
+            content: [{ type: "text", text: "ok" }],
+            pendingToolCallIds: [],
+          },
+        ]),
+        {
+          driver: "sdk",
+          onRoundUsage() {
+            throw new Error("observer boom");
+          },
+        },
+      ),
+    );
+    expect(syncThrowResult.message.stopReason).toBe("stop");
+    expect(syncThrowResult.message.content).toEqual([
+      { type: "text", text: "ok" },
+    ]);
+
+    const asyncRejectResult = await collect(
+      projectRound(
+        model,
+        request,
+        {},
+        runtime([
+          {
+            type: "round_end",
+            roundId: "round-async-reject",
+            reason: "stop",
+            content: [{ type: "text", text: "ok-async" }],
+            pendingToolCallIds: [],
+          },
+        ]),
+        {
+          driver: "sdk",
+          onRoundUsage() {
+            return Promise.reject(new Error("async observer boom")) as never;
+          },
+        },
+      ),
+    );
+    expect(asyncRejectResult.message.stopReason).toBe("stop");
+
+    const throwingRuntime: ClaudeRuntime = {
+      streamRound() {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => Promise.reject(new Error("transport failed")),
+            };
+          },
+        };
+      },
+      invalidate: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      closeAll: vi.fn(async () => {}),
+    };
+    const errorThrowResult = await collect(
+      projectRound(model, request, {}, throwingRuntime, {
+        driver: "cli",
+        onRoundUsage() {
+          throw new Error("observer error path boom");
+        },
+      }),
+    );
+    expect(errorThrowResult.message.stopReason).toBe("error");
+    expect(errorThrowResult.message.errorMessage).toContain("transport failed");
+  });
 });
