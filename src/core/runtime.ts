@@ -22,7 +22,7 @@ import {
   type Usage,
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
-import { NativeToolDecisions } from "./native-tool-policy.js";
+import { gateSettings, NativeToolDecisions } from "./native-tool-policy.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -1362,9 +1362,10 @@ export function createClaudeRuntime(
       model: request.model,
       systemPrompt: request.systemPrompt,
       tools: request.tools,
-      settings: options.nativeToolPolicy
-        ? { ...request.settings, nativeToolGate: true }
-        : request.settings,
+      settings: gateSettings(
+        request.settings,
+        Boolean(options.nativeToolPolicy),
+      ),
       auth: request.auth,
     });
     const session: Session = {

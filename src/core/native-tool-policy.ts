@@ -1,5 +1,6 @@
 import type {
   HostRoundRequest,
+  RuntimeSettings,
   InteractionRequest,
   InteractionResponse,
   NativeToolDecisionRequest,
@@ -116,4 +117,15 @@ export class NativeToolDecisions {
     for (const controller of this.pending.values()) controller.abort();
     this.pending.clear();
   }
+}
+
+/** The gate follows the runtime's policy only: a host-set flag can't turn it on. */
+export function gateSettings(
+  settings: RuntimeSettings,
+  hasPolicy: boolean,
+): RuntimeSettings {
+  if (hasPolicy) return { ...settings, nativeToolGate: true };
+  if (settings.nativeToolGate === undefined) return settings;
+  const { nativeToolGate: _gate, ...rest } = settings;
+  return rest;
 }
