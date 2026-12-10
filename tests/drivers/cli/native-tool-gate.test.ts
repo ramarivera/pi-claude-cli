@@ -158,6 +158,7 @@ describe("CLI native tool gate (PreToolUse hook callback)", () => {
           toolUseId: "toolu_h1",
           toolName: "Read",
           input: { file_path: "a" },
+          owner: "claude",
         },
         attribution: { toolUseId: "toolu_h1" },
       },
@@ -244,5 +245,16 @@ describe("CLI native tool gate (PreToolUse hook callback)", () => {
     expect(() => controls.handle(packet)).toThrow(
       "PreToolUse requires tool name, authoritative tool ID and input",
     );
+  });
+
+  it("marks a subagent's call with its owner and agent id", () => {
+    const { controls, events } = channel();
+    const packet = hookCallback("h9", "Bash");
+    (packet.request.input as Record<string, unknown>).agent_id = "agent-3";
+    controls.handle(packet);
+    expect(events[0]).toMatchObject({
+      type: "interaction_request",
+      request: { kind: "tool-use", owner: "subagent", agentId: "agent-3" },
+    });
   });
 });

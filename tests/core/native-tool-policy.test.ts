@@ -107,7 +107,11 @@ const round = (): HostRoundRequest => ({
   auth: { mode: "api-key", apiKey: "secret-key" },
 });
 
-const toolUse = (id: string, toolName = "Bash"): DriverEventPayload => ({
+const toolUse = (
+  id: string,
+  toolName = "Bash",
+  agentId?: string,
+): DriverEventPayload => ({
   type: "interaction_request",
   request: {
     kind: "tool-use",
@@ -115,6 +119,7 @@ const toolUse = (id: string, toolName = "Bash"): DriverEventPayload => ({
     toolUseId: id,
     toolName,
     input: { command: "ls" },
+    ...(agentId ? { owner: "subagent", agentId } : { owner: "claude" }),
   },
 });
 
@@ -344,6 +349,29 @@ describe("host native tool policy", () => {
       },
     ]);
     expect(JSON.stringify(seen)).not.toContain("secret");
+    await finish();
+  });
+
+  it("tells the policy whether the main conversation or a subagent made the call", async () => {
+    const seen: NativeToolDecisionRequest[] = [];
+    const { session, finish } = await run((request) => {
+      seen.push(request);
+      return request.owner === "subagent"
+        ? { behavior: "deny", message: "Subagents can't run commands" }
+        : { behavior: "allow" };
+    });
+    session.emit(toolUse("toolu_main"));
+    session.emit(toolUse("toolu_sub", "Bash", "agent-7"));
+    await vi.waitFor(() => expect(session.answers).toHaveLength(2));
+    expect(seen.map(({ owner, agentId }) => ({ owner, agentId }))).toEqual([
+      { owner: "claude", agentId: undefined },
+      { owner: "subagent", agentId: "agent-7" },
+    ]);
+    expect(
+      session.answers.map((answer) =>
+        answer.kind === "tool-use" ? answer.decision.behavior : answer.kind,
+      ),
+    ).toEqual(["allow", "deny"]);
     await finish();
   });
 });

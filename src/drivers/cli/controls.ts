@@ -9,6 +9,7 @@ import type {
 } from "../../contracts/index.js";
 import {
   NATIVE_TOOL_GATE_CALLBACK,
+  nativeToolOwner,
   preToolUseOutput,
 } from "../native-tool-gate.js";
 import { nativeToolCallName } from "../native-tool-calls.js";
@@ -331,6 +332,7 @@ export class ControlChannel {
       toolUseId,
       toolName: name,
       input: input.tool_input as JsonObject,
+      ...nativeToolOwner(input),
     });
   }
   /** Set by the driver when native calls are projected to the host. */

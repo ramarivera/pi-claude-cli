@@ -10,7 +10,7 @@ import {
   nativeToolCallName,
   type ProjectedNativeCalls,
 } from "../native-tool-calls.js";
-import { preToolUseOutput } from "../native-tool-gate.js";
+import { nativeToolOwner, preToolUseOutput } from "../native-tool-gate.js";
 import { jsonObject } from "./json.js";
 
 export interface NativeToolHookContext {
@@ -108,6 +108,7 @@ function askPolicy(
       toolUseId: id,
       toolName: input.tool_name,
       input: jsonObject(input.tool_input),
+      ...nativeToolOwner(input),
     },
   );
 }
