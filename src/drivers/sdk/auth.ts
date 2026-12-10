@@ -20,8 +20,16 @@ const credentialOverrides = [
 export function sdkEnvironment(
   auth: AuthConfig,
   environment: DriverFactoryOptions["environment"],
+  inheritEnvironment = true,
 ): Record<string, string | undefined> {
-  const env = { ...process.env, ...environment };
+  const env: Record<string, string | undefined> =
+    inheritEnvironment === false ? {} : { ...process.env };
+  if (environment) {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
   if (auth.mode === "claude-login") {
     const conflicts = credentialOverrides.filter((name) => env[name]);
     if (conflicts.length) {
