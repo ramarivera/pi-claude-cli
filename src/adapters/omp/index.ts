@@ -47,6 +47,12 @@ export interface OmpAdapterOptions {
   ) => Promise<ClaudeRuntime>;
   onRoundUsage?: (report: OmpRoundUsage) => void;
 }
+/** A host's tool mode is checked before it can select a session. */
+function hostToolMode(value: unknown): "full" | "read-only" {
+  if (value === "full" || value === "read-only") return value;
+  throw new Error("Host tool mode must be full or read-only");
+}
+
 export function registerOmpAdapter(
   api: ExtensionAPI,
   options: OmpAdapterOptions = {},
@@ -102,17 +108,15 @@ export function registerOmpAdapter(
           state.roundOwner = roundOwner;
           ownsRound = true;
           await state.cleanup;
-          const toolMode: unknown = options.toolMode?.({
-            sessionId: state.hostSessionId,
-            cwd: streamOptions.cwd ?? state.cwd,
-            model: model.id,
-          });
-          if (
-            toolMode !== undefined &&
-            toolMode !== "full" &&
-            toolMode !== "read-only"
-          )
-            throw new Error("Host tool mode must be full or read-only");
+          const toolMode = options.toolMode
+            ? hostToolMode(
+                options.toolMode({
+                  sessionId: state.hostSessionId,
+                  cwd: streamOptions.cwd ?? state.cwd,
+                  model: model.id,
+                }),
+              )
+            : undefined;
           // A mode change ends the resident Claude session first, so the next
           // session starts from the host transcript (including any accepted
           // correction) under the new mode instead of failing its resume.

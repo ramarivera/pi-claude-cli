@@ -131,4 +131,17 @@ describe("OMP tool mode option", () => {
       "round:full",
     ]);
   });
+
+  it("fails the round when the host's callback returns no mode", async () => {
+    const modes = ["read-only", undefined] as ("full" | "read-only")[];
+    const { requests, round } = host(() => modes.shift()!);
+    await round();
+    const message = await round();
+    expect(message.errorMessage).toBe(
+      "Host tool mode must be full or read-only",
+    );
+    expect(requests.map((request) => request.settings.toolMode)).toEqual([
+      "read-only",
+    ]);
+  });
 });
