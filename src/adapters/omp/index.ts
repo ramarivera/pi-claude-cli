@@ -15,7 +15,17 @@ import {
 } from "./lifecycle.js";
 import type { ClaudeRuntime } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
-import { projectRound } from "./stream.js";
+import {
+  notifyRoundUsage,
+  projectRound,
+  type OmpRoundUsage,
+} from "./stream.js";
+
+export type {
+  OmpAssistantMessageWithUsage,
+  OmpClaudeUsageDetails,
+  OmpRoundUsage,
+} from "./stream.js";
 
 /** What a host knows when it picks a round's tool mode. */
 export interface ToolModeContext {
@@ -35,6 +45,7 @@ export interface OmpAdapterOptions {
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
+  onRoundUsage?: (report: OmpRoundUsage) => void;
 }
 export function registerOmpAdapter(
   api: ExtensionAPI,
@@ -79,6 +90,8 @@ export function registerOmpAdapter(
         let generation: number | undefined;
         let timeoutError: Error | undefined;
         let watchdog: ReturnType<typeof nativeWatchdog> | undefined;
+        let roundId: string | undefined;
+        let usageReported = false;
         try {
           state = lifecycle.session(streamOptions);
           if (state.active)
@@ -129,6 +142,7 @@ export function registerOmpAdapter(
             { ...state.identity },
             state.cwd,
           );
+          roundId = request.roundId;
           const active = state;
           watchdog = nativeWatchdog(state.context, streamOptions, (error) => {
             timeoutError = error;
@@ -194,6 +208,12 @@ export function registerOmpAdapter(
               activity: () => watchdog?.touch(),
               failure: () => timeoutError,
               observe: (event) => lifecycle.observe(api, activeState, event),
+              onRoundUsage: options.onRoundUsage
+                ? (report) => {
+                    usageReported = true;
+                    notifyRoundUsage(options.onRoundUsage, report);
+                  }
+                : undefined,
               terminal: async (reason) => {
                 watchdog?.stop();
                 if (activeState.roundOwner === roundOwner)
@@ -244,6 +264,15 @@ export function registerOmpAdapter(
             } catch {
               /* Cleanup failure stays owned by the host lifecycle and native diagnostics. */
             }
+          }
+          if (!usageReported) {
+            usageReported = true;
+            notifyRoundUsage(options.onRoundUsage, {
+              roundId: roundId ?? "",
+              reason,
+              model: model.id,
+              costKnown: false,
+            });
           }
           output.push({
             type: "error",

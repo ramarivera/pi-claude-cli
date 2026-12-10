@@ -4353,3 +4353,269 @@ it("rejects an empty claimed batch without submitting a native prompt", async ()
   expect(session.prompts).toHaveLength(1);
   await runtime.closeAll();
 });
+
+it("passes per-call usage, cache-creation buckets, and unchanged modelUsage on round_end", async () => {
+  const driver = new OfflineDriver();
+  const runtime = createClaudeRuntime({ driver });
+  const modelUsage = {
+    "claude-sonnet-4-6": {
+      inputTokens: 300,
+      outputTokens: 40,
+      cacheReadInputTokens: 50,
+      cacheCreationInputTokens: 30,
+      cacheCreationEphemeral5mInputTokens: 20,
+      cacheCreationEphemeral1hInputTokens: 10,
+      costUSD: 0.012,
+    },
+  };
+  driver.setup = (session) => {
+    session.onPrompt = () => {
+      session.emit({
+        type: "message_start",
+        messageId: "m1",
+        model: "claude-sonnet-4-6",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 1,
+          cacheReadTokens: 20,
+          cacheWriteTokens: 15,
+          cacheCreationEphemeral5mInputTokens: 10,
+          cacheCreationEphemeral1hInputTokens: 5,
+        },
+        attribution: {},
+      });
+      session.emit({
+        type: "message_end",
+        messageId: "m1",
+        stopReason: "tool_use",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 15,
+          cacheReadTokens: 20,
+          cacheWriteTokens: 15,
+          cacheCreationEphemeral5mInputTokens: 10,
+          cacheCreationEphemeral1hInputTokens: 5,
+        },
+        attribution: {},
+      });
+      session.emit({
+        type: "message_start",
+        messageId: "m2",
+        model: "claude-sonnet-4-6",
+        attribution: {},
+      });
+      session.emit({
+        type: "assistant_snapshot",
+        messageId: "m2",
+        model: "claude-sonnet-4-6",
+        content: [{ type: "text", text: "done" }],
+        usage: {
+          inputTokens: 200,
+          outputTokens: 25,
+          cacheReadTokens: 30,
+          cacheWriteTokens: 15,
+          cacheCreationEphemeral5mInputTokens: 10,
+          cacheCreationEphemeral1hInputTokens: 5,
+        },
+        attribution: {},
+      });
+      session.emit({
+        type: "message_end",
+        messageId: "m2",
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 200,
+          outputTokens: 25,
+          cacheReadTokens: 30,
+          cacheWriteTokens: 15,
+          cacheCreationEphemeral5mInputTokens: 10,
+          cacheCreationEphemeral1hInputTokens: 5,
+        },
+        attribution: {},
+      });
+      success(session, {
+        inputTokens: 300,
+        outputTokens: 40,
+        cacheReadTokens: 50,
+        cacheWriteTokens: 30,
+        modelUsage,
+      });
+    };
+  };
+  const end = outcome(await collect(runtime.streamRound(request())));
+  expect(end.reason).toBe("stop");
+  expect(end.usage).toEqual({
+    inputTokens: 300,
+    outputTokens: 40,
+    cacheReadTokens: 50,
+    cacheWriteTokens: 30,
+    cacheCreationEphemeral5mInputTokens: 20,
+    cacheCreationEphemeral1hInputTokens: 10,
+    modelUsage,
+  });
+  expect(end.usage?.costUsd).toBeUndefined();
+  expect(end.callUsage).toEqual([
+    {
+      messageId: "m1",
+      model: "claude-sonnet-4-6",
+      usage: {
+        inputTokens: 100,
+        outputTokens: 15,
+        cacheReadTokens: 20,
+        cacheWriteTokens: 15,
+        cacheCreationEphemeral5mInputTokens: 10,
+        cacheCreationEphemeral1hInputTokens: 5,
+      },
+    },
+    {
+      messageId: "m2",
+      model: "claude-sonnet-4-6",
+      usage: {
+        inputTokens: 200,
+        outputTokens: 25,
+        cacheReadTokens: 30,
+        cacheWriteTokens: 15,
+        cacheCreationEphemeral5mInputTokens: 10,
+        cacheCreationEphemeral1hInputTokens: 5,
+      },
+    },
+  ]);
+  await runtime.closeAll();
+});
+
+it("preserves accumulated per-call usage and modelUsage after an abort", async () => {
+  const driver = new OfflineDriver();
+  const runtime = createClaudeRuntime({ driver });
+  const controller = new AbortController();
+  const events: ClaudeRoundEvent[] = [];
+  const pending = (async () => {
+    for await (const event of runtime.streamRound(
+      request({ signal: controller.signal }),
+    )) {
+      events.push(event);
+      if (
+        event.type === "driver_event" &&
+        event.event.type === "content_start" &&
+        event.event.messageId === "m2"
+      )
+        controller.abort();
+    }
+    return events;
+  })();
+  const session = await started(driver);
+  // First step completes inside the turn, second step is in-flight when aborted
+  step(session, "m1", [{ type: "text", text: "step1" }], {
+    inputTokens: 80,
+    outputTokens: 12,
+    cacheReadTokens: 10,
+    cacheWriteTokens: 5,
+  });
+  session.emit({
+    type: "message_start",
+    messageId: "m2",
+    model: "claude-sonnet-4-6",
+    usage: {
+      inputTokens: 55,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 20,
+    },
+    attribution: {},
+  });
+  session.emit({
+    type: "content_start",
+    messageId: "m2",
+    index: 0,
+    content: { type: "text", text: "" },
+    attribution: {},
+  });
+  const end = outcome(await pending);
+  expect(end.reason).toBe("aborted");
+  expect(end.usage).toEqual({
+    inputTokens: 135,
+    outputTokens: 13,
+    cacheReadTokens: 10,
+    cacheWriteTokens: 25,
+  });
+  expect(end.callUsage).toEqual([
+    {
+      messageId: "m1",
+      model: "model",
+      usage: {
+        inputTokens: 80,
+        outputTokens: 12,
+        cacheReadTokens: 10,
+        cacheWriteTokens: 5,
+      },
+    },
+    {
+      messageId: "m2",
+      model: "claude-sonnet-4-6",
+      usage: {
+        inputTokens: 55,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 20,
+      },
+    },
+  ]);
+  await runtime.closeAll();
+});
+
+it("preserves modelUsage unchanged when a driver turn_end reports an aborted turn", async () => {
+  const driver = new OfflineDriver();
+  const runtime = createClaudeRuntime({ driver });
+  const modelUsage = {
+    "claude-sonnet-4-6": { inputTokens: 60, outputTokens: 3, costUSD: 0.002 },
+  };
+  driver.setup = (session) => {
+    session.onPrompt = () => {
+      session.emit({
+        type: "message_start",
+        messageId: "m-abort",
+        model: "claude-sonnet-4-6",
+        usage: {
+          inputTokens: 60,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+        attribution: {},
+      });
+      session.emit({
+        type: "turn_end",
+        status: "aborted",
+        subtype: "error_during_execution",
+        isError: true,
+        model: "claude-sonnet-4-6",
+        usage: {
+          inputTokens: 60,
+          outputTokens: 3,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.002,
+          modelUsage,
+        },
+        error: { code: "aborted", message: "Interrupted" },
+        attribution: {},
+      });
+    };
+  };
+  const end = outcome(await collect(runtime.streamRound(request())));
+  expect(end.reason).toBe("aborted");
+  expect(end.usage?.modelUsage).toEqual(modelUsage);
+  expect(end.usage?.costUsd).toBe(0.002);
+  expect(end.callUsage).toEqual([
+    {
+      messageId: "m-abort",
+      model: "claude-sonnet-4-6",
+      usage: {
+        inputTokens: 60,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    },
+  ]);
+  await runtime.closeAll();
+});
