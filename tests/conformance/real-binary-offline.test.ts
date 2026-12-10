@@ -457,7 +457,90 @@ describe.skipIf(!realExecutable || process.platform === "win32")(
           type: "round_end",
           reason: "aborted",
         });
+        await runtime.closeAll();
+        await expect
+          .poll(() => server.abortedStreams, { timeout: 2_000 })
+          .toBeGreaterThanOrEqual(1);
       }, 60_000);
+
+      if (driverKind === "sdk") {
+        it("starts with an external executable and a trivial stdio user MCP server", async () => {
+          const { cwd, server, runtime, expectedVersion } = await setup();
+          const trivialStdioServer = `
+              const rl = require("node:readline").createInterface({ input: process.stdin });
+              rl.on("line", (line) => {
+                const msg = JSON.parse(line);
+                if (msg.method === "initialize") {
+                  process.stdout.write(JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      protocolVersion: msg.params?.protocolVersion ?? "2024-11-05",
+                      capabilities: { tools: {} },
+                      serverInfo: { name: "trivial", version: "1.0.0" },
+                    },
+                  }) + "\\n");
+                } else if (msg.method === "tools/list") {
+                  process.stdout.write(JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { tools: [] },
+                  }) + "\\n");
+                }
+              });
+            `;
+          const userMessage: TranscriptMessage = {
+            role: "user",
+            content: [{ type: "text", text: "offline-text-turn" }],
+          };
+          const requestWithUserMcp = baseRequest(
+            cwd,
+            server.url,
+            "sess-user-mcp",
+            "round-user-mcp",
+            [userMessage],
+            { kind: "prompt", content: userMessage.content },
+          );
+          requestWithUserMcp.settings.userMcpServers = [
+            {
+              name: "trivial",
+              config: {
+                type: "stdio",
+                command: process.execPath,
+                args: ["-e", trivialStdioServer],
+              },
+            },
+          ];
+          const driverEvents: ClaudeDriverEvent[] = [];
+          let terminal:
+            | Extract<ClaudeRoundEvent, { type: "round_end" }>
+            | undefined;
+          for await (const event of runtime.streamRound(requestWithUserMcp)) {
+            if (event.type === "driver_event") driverEvents.push(event.event);
+            else terminal = event;
+          }
+          const initialized = driverEvents.find(
+            (event) => event.type === "initialized",
+          );
+          expect(initialized?.runtimeVersion).toBe(expectedVersion);
+          expect(initialized?.mcpServers).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ name: "host", status: "connected" }),
+              expect.objectContaining({
+                name: "trivial",
+                status: "connected",
+              }),
+            ]),
+          );
+          expect(terminal).toMatchObject({
+            type: "round_end",
+            reason: "stop",
+            content: [
+              { type: "text", text: "Hello from offline fake Anthropic!" },
+            ],
+          });
+        }, 60_000);
+      }
     });
 
     it.skipIf(Boolean(process.env.PCC_REAL_CLAUDE_EXECUTABLE))(

@@ -2,7 +2,7 @@
 
 ## 0.5.2
 
-- Update pinned `@anthropic-ai/claude-agent-sdk` from `0.3.285` to `0.3.341` (paired bundled Claude Code runtime `2.1.341`). Note: SDK `0.3.333+` defaults `mcpServersDelivery` to `'initialize'`, so overriding `PI_CLAUDE_EXECUTABLE` with an external Claude Code older than `2.1.326` while also configuring user MCP servers now fails at startup.
+- Update pinned `@anthropic-ai/claude-agent-sdk` from `0.3.285` to `0.3.341` (paired bundled Claude Code runtime `2.1.341`). When both an external `PI_CLAUDE_EXECUTABLE` and user MCP servers are configured on the SDK transport, the driver probes the executable's `--version` before starting the SDK and falls back to `mcpServersDelivery: "argv"` only when the version is below `2.1.326`; versions `>=2.1.326` and the bundled runtime keep SDK `0.3.333+`'s default `"initialize"` delivery (keeping MCP env/headers off argv), and unparseable/unrunnable version probes fail clearly before starting the SDK.
 - Ignore `stream-json` `keep_alive` heartbeat frames (Claude Code `2.1.333+`) and classify `system/session_writes_lost` (Claude Code `2.1.317+`) as a `status` observation in the shared normalizer.
 - Raise the `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` floor from `2048` to `4096` to match Claude Code `2.1.296+`'s raised MCP description default without shrinking user MCP descriptions.
 - Pass `permissionMode: "default"` explicitly in the SDK driver and `--permission-mode default` in the CLI driver so host tool calls and explicit native/user-MCP permissions stay on the plugin's permission path across Claude Code `2.1.285` through `2.1.341`.

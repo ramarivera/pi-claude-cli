@@ -298,7 +298,7 @@ export async function startFakeAnthropicServer(): Promise<FakeAnthropicServer> {
 
     if (prompt.includes("offline-abort-turn")) {
       openResponses.add(response);
-      request.on("close", () => {
+      response.on("close", () => {
         if (openResponses.delete(response)) {
           state.abortedStreams++;
           if (!response.writableEnded) response.end();
@@ -392,10 +392,11 @@ export async function startFakeAnthropicServer(): Promise<FakeAnthropicServer> {
   const address = server.address() as AddressInfo;
   (state as { url: string }).url = `http://127.0.0.1:${address.port}`;
   state.close = async () => {
-    for (const response of openResponses) {
+    const responses = [...openResponses];
+    openResponses.clear();
+    for (const response of responses) {
       response.destroy();
     }
-    openResponses.clear();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };

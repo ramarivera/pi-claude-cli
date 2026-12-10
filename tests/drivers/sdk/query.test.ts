@@ -1,3 +1,5 @@
+import { chmod } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -879,4 +881,98 @@ it("admits active queued input after an original result and reactivates boundary
   });
   await session.close();
   expect(await idle).toMatchObject({ done: true });
+});
+
+describe("SDK external executable user MCP delivery policy", () => {
+  const offlineClaude = fileURLToPath(
+    new URL("../cli/offline-claude.mjs", import.meta.url),
+  );
+  const userMcpServer = {
+    name: "external",
+    config: {
+      type: "http" as const,
+      url: "https://example.invalid/mcp",
+      headers: { "X-Offline": "true" },
+    },
+  };
+
+  it("leaves mcpServersDelivery unset when no user MCP servers are configured", async () => {
+    await chmod(offlineClaude, 0o755);
+    const t = transport();
+    const r = request();
+    r.identity.cwd = process.cwd();
+    const session = await createSdkDriver({
+      query: t.query,
+      environment: { ...cleanEnvironment, PCC_VERSION: "2.1.285" },
+      executable: offlineClaude,
+      normalizerFactory,
+      shutdownTimeoutMs: 500,
+    }).openSession(r);
+    sessions.push(session);
+    expect(t.options.mcpServersDelivery).toBeUndefined();
+  });
+
+  it("sets mcpServersDelivery to argv for external executable 2.1.285 with user MCP servers", async () => {
+    await chmod(offlineClaude, 0o755);
+    const t = transport();
+    const r = request();
+    r.identity.cwd = process.cwd();
+    r.settings.userMcpServers = [userMcpServer];
+    const session = await createSdkDriver({
+      query: t.query,
+      environment: { ...cleanEnvironment, PCC_VERSION: "2.1.285" },
+      executable: offlineClaude,
+      normalizerFactory,
+      shutdownTimeoutMs: 500,
+    }).openSession(r);
+    sessions.push(session);
+    expect(t.options.mcpServersDelivery).toBe("argv");
+  });
+
+  it.each(["2.1.326", "2.1.332"])(
+    "leaves SDK default initialize delivery for external executable %s with user MCP servers",
+    async (version) => {
+      await chmod(offlineClaude, 0o755);
+      const t = transport();
+      const r = request();
+      r.identity.cwd = process.cwd();
+      r.settings.userMcpServers = [userMcpServer];
+      const session = await createSdkDriver({
+        query: t.query,
+        environment: { ...cleanEnvironment, PCC_VERSION: version },
+        executable: offlineClaude,
+        normalizerFactory,
+        shutdownTimeoutMs: 500,
+      }).openSession(r);
+      sessions.push(session);
+      expect(t.options.mcpServersDelivery).toBeUndefined();
+    },
+  );
+
+  it("fails clearly before loading or starting the SDK when executable version cannot be determined", async () => {
+    await chmod(offlineClaude, 0o755);
+    const loadSdk = vi.fn(async () => ({ query: transport().query }));
+    const r = request();
+    r.identity.cwd = process.cwd();
+    r.settings.userMcpServers = [userMcpServer];
+    await expect(
+      createSdkDriver({
+        loadSdk,
+        environment: { ...cleanEnvironment, PCC_VERSION: "not-a-version" },
+        executable: offlineClaude,
+        normalizerFactory,
+        shutdownTimeoutMs: 500,
+      }).openSession(r),
+    ).rejects.toThrow("malformed stable release version");
+    await expect(
+      createSdkDriver({
+        loadSdk,
+        environment: cleanEnvironment,
+        executable: "/offline-missing-claude-executable",
+        normalizerFactory,
+        shutdownTimeoutMs: 500,
+      }).openSession(r),
+    ).rejects.toThrow("version probe failed");
+    expect(loadSdk).not.toHaveBeenCalled();
+  });
 });

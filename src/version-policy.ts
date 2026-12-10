@@ -14,6 +14,26 @@ function compare(left: number[], right: number[]): number {
   return 0;
 }
 
+/**
+ * Official `claude --version` is a stable triplet with an optional
+ * parenthesized product label. Anchor the whole output so banners/extra lines fail.
+ */
+export function parseClaudeVersionOutput(output: string): string | undefined {
+  const match = /^(\d+\.\d+\.\d+)(?:[ \t]+\([^()\r\n]+\))?$/.exec(
+    output.trim(),
+  );
+  const version = match?.[1];
+  return version && parseVersion(version) ? version : undefined;
+}
+
+export function compareStableVersions(left: string, right: string): number {
+  const parsedLeft = parseVersion(left);
+  const parsedRight = parseVersion(right);
+  if (!parsedLeft || !parsedRight)
+    throw new Error("Invalid stable release version comparison");
+  return compare(parsedLeft, parsedRight);
+}
+
 /** One warning per component per process, shared across drivers/registrations. */
 export function createVersionCheck(
   component: string,
