@@ -130,7 +130,7 @@ export type AuthConfig =
   | { mode: "claude-login" }
   | { mode: "api-key"; apiKey: string; baseUrl?: string };
 
-/** What an embedding host knows when it supplies credentials for one round. */
+/** What an embedding host knows when it supplies credentials for a session generation. */
 export interface AuthRequestContext {
   sessionId: string;
   cwd: string;
