@@ -13,7 +13,11 @@ import {
   withSignal,
   type OmpSessionState,
 } from "./lifecycle.js";
-import type { ClaudeRuntime } from "../../contracts/index.js";
+import type {
+  AuthConfig,
+  AuthProvider,
+  ClaudeRuntime,
+} from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
 import { projectRound } from "./stream.js";
 
@@ -22,6 +26,33 @@ export interface OmpAdapterOptions {
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
+  /**
+   * Supplies credentials for each round. Without it the adapter keeps using
+   * the configuration's environment credentials, exactly as before.
+   */
+  auth?: AuthProvider;
+}
+
+/** A host-supplied credential is checked before any driver sees it. */
+export function validateHostAuth(value: unknown): AuthConfig {
+  const auth =
+    typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
+  if (auth?.mode === "claude-login") return { mode: "claude-login" };
+  if (auth?.mode !== "api-key")
+    throw new Error("Host auth must be claude-login or api-key");
+  if (typeof auth.apiKey !== "string" || auth.apiKey.length === 0)
+    throw new Error("Host api-key auth requires a nonempty key");
+  if (auth.baseUrl === undefined)
+    return { mode: "api-key", apiKey: auth.apiKey };
+  if (
+    typeof auth.baseUrl !== "string" ||
+    !URL.canParse(auth.baseUrl) ||
+    !["http:", "https:"].includes(new URL(auth.baseUrl).protocol)
+  )
+    throw new Error("Host api-key auth base URL must be HTTP or HTTPS");
+  return { mode: "api-key", apiKey: auth.apiKey, baseUrl: auth.baseUrl };
 }
 export function registerOmpAdapter(
   api: ExtensionAPI,
@@ -33,7 +64,11 @@ export function registerOmpAdapter(
     Pick<typeof OmpCatalog, "getBundledModels">;
   if (typeof getBundledModels !== "function")
     throw new Error("OMP native extension catalog export is unavailable");
-  const configuration = options.configuration ?? readRuntimeConfiguration();
+  const configuration =
+    options.configuration ??
+    readRuntimeConfiguration(process.env, {
+      auth: options.auth ? "host" : "environment",
+    });
   const lifecycle = new OmpLifecycle(() =>
     (options.runtimeFactory ?? createConfiguredRuntime)(configuration),
   );
@@ -80,11 +115,25 @@ export function registerOmpAdapter(
           const signal = lifecycle.bindAbort(state, streamOptions.signal);
           if (signal.aborted)
             throw new Error("OMP provider round was aborted before it started");
+          const auth = options.auth
+            ? validateHostAuth(
+                await withSignal(
+                  Promise.resolve(
+                    options.auth({
+                      sessionId: state.identity.sessionId,
+                      cwd: streamOptions.cwd ?? state.cwd,
+                      model: model.id,
+                    }),
+                  ),
+                  signal,
+                ),
+              )
+            : configuration.auth;
           const request = toRequest(
             model,
             context,
             { ...streamOptions, signal },
-            configuration,
+            { ...configuration, auth },
             { ...state.identity },
             state.cwd,
           );

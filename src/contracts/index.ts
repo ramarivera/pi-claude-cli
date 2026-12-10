@@ -127,6 +127,21 @@ export type AuthConfig =
   | { mode: "claude-login" }
   | { mode: "api-key"; apiKey: string; baseUrl?: string };
 
+/** What an embedding host knows when it supplies credentials for one round. */
+export interface AuthRequestContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
+/**
+ * Supplies credentials when a round runs, instead of reading them from the
+ * environment when the extension loads. Called once per provider round.
+ */
+export type AuthProvider = (
+  context: AuthRequestContext,
+) => AuthConfig | Promise<AuthConfig>;
+
 export interface UserMcpServer {
   name: string;
   config:

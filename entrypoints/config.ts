@@ -99,14 +99,28 @@ function userMcpServers(path: string | undefined): UserMcpServer[] {
   });
 }
 
+export interface ConfigurationOptions {
+  /**
+   * `host`: an embedding host supplies credentials per round through an auth
+   * provider, so `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`
+   * aren't read here. The returned `auth` is then only a placeholder the
+   * adapter never sends to a driver.
+   */
+  auth?: "environment" | "host";
+}
+
 /** Both entrypoints share transport configuration; neither host's OAuth is read. */
 export function readRuntimeConfiguration(
   env: Environment = process.env,
+  options: ConfigurationOptions = {},
 ): RuntimeConfiguration {
   const driver = env.PI_CLAUDE_DRIVER ?? "cli";
   if (driver !== "cli" && driver !== "sdk")
     throw new Error("PI_CLAUDE_DRIVER must be cli or sdk");
-  const mode = env.PI_CLAUDE_AUTH ?? "claude-login";
+  const mode =
+    options.auth === "host"
+      ? "claude-login"
+      : (env.PI_CLAUDE_AUTH ?? "claude-login");
   let auth: AuthConfig;
   if (mode === "claude-login") auth = { mode };
   else if (mode === "api-key") {

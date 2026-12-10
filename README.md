@@ -89,6 +89,28 @@ Both entrypoints use the same environment settings. Restart/reload the extension
 
 Login mode rejects inherited API-key, auth-token, endpoint and cloud-provider overrides rather than silently changing authentication or billing. `CLAUDE_CONFIG_DIR` can select the official runtime's existing login configuration. API-key mode requires `ANTHROPIC_API_KEY`; `ANTHROPIC_BASE_URL` is optional in that mode. No token is copied into host auth storage.
 
+### Embedding hosts
+
+An OMP extension that embeds the adapter can register it itself and supply credentials when each round runs, instead of through the environment:
+
+```ts
+import {
+  readRuntimeConfiguration,
+  registerOmpAdapter,
+} from "@ramarivera/pi-claude-cli/omp";
+
+registerOmpAdapter(api, {
+  configuration: readRuntimeConfiguration(process.env, { auth: "host" }),
+  auth: ({ sessionId, cwd, model }) => ({
+    mode: "api-key",
+    apiKey: currentKey(),
+    baseUrl: currentEndpoint(),
+  }),
+});
+```
+
+The provider is called once per round and may be async. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
+
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 
 ## Verification
