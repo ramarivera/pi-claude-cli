@@ -122,6 +122,15 @@ function usage(
   const data = record(value);
   if (!data && !envelope?.modelUsage && envelope?.total_cost_usd === undefined)
     return prior;
+  const cacheCreation = record(data?.cache_creation);
+  const ephemeral5m =
+    cacheCreation?.ephemeral_5m_input_tokens !== undefined
+      ? number(cacheCreation.ephemeral_5m_input_tokens)
+      : prior?.cacheCreationEphemeral5mInputTokens;
+  const ephemeral1h =
+    cacheCreation?.ephemeral_1h_input_tokens !== undefined
+      ? number(cacheCreation.ephemeral_1h_input_tokens)
+      : prior?.cacheCreationEphemeral1hInputTokens;
   return {
     inputTokens:
       data?.input_tokens === undefined
@@ -139,9 +148,17 @@ function usage(
       data?.cache_creation_input_tokens === undefined
         ? (prior?.cacheWriteTokens ?? 0)
         : number(data.cache_creation_input_tokens),
+    ...(ephemeral5m !== undefined
+      ? { cacheCreationEphemeral5mInputTokens: ephemeral5m }
+      : {}),
+    ...(ephemeral1h !== undefined
+      ? { cacheCreationEphemeral1hInputTokens: ephemeral1h }
+      : {}),
     ...(data?.reasoning_tokens !== undefined
       ? { reasoningTokens: number(data.reasoning_tokens) }
-      : {}),
+      : prior?.reasoningTokens !== undefined
+        ? { reasoningTokens: prior.reasoningTokens }
+        : {}),
     ...(envelope?.total_cost_usd !== undefined
       ? { costUsd: number(envelope.total_cost_usd) }
       : {}),
@@ -517,6 +534,7 @@ export function createClaudeEventNormalizer(
               type: "message_start",
               messageId: id,
               ...(messageState.model ? { model: messageState.model } : {}),
+              ...(messageState.usage ? { usage: messageState.usage } : {}),
               attribution: { ...a, messageId: id },
             },
             boundary(

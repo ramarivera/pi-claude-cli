@@ -1,8 +1,4 @@
-import {
-  execFile,
-  spawn,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
@@ -19,6 +15,7 @@ import type {
   HostToolResult,
   JsonObject,
   RuntimeError,
+  SpawnedProcessHandle,
   UnsequencedClaudeDriverEvent,
   InteractionResponse,
 } from "../../contracts/index.js";
@@ -60,7 +57,14 @@ function environment(
   request: DriverSessionRequest,
   options: DriverFactoryOptions,
 ): NodeJS.ProcessEnv {
-  const env = { ...process.env, ...options.environment };
+  const env: NodeJS.ProcessEnv =
+    options.inheritEnvironment === false ? {} : { ...process.env };
+  if (options.environment) {
+    for (const [key, value] of Object.entries(options.environment)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
   if (request.auth.mode === "claude-login") {
     const conflicts = AUTH_OVERRIDES.filter((name) => env[name]);
     if (conflicts.length)
@@ -252,7 +256,10 @@ class CliSession implements ClaudeDriverSession {
     });
   });
   private sequence = 0;
-  private child!: ChildProcessWithoutNullStreams;
+  private child!: SpawnedProcessHandle;
+  private customSpawn = false;
+  private readonly spawnAbort = new AbortController();
+  private exitedResolved = false;
   private server!: Server;
   private sockets = new Set<Socket>();
   private parked = new Map<string, ParkedCall>();
@@ -422,17 +429,20 @@ class CliSession implements ClaudeDriverSession {
       mcpServers[server.name] = JSON.parse(
         JSON.stringify(server.config),
       ) as JsonObject;
-    await Promise.all([
+    const promptText = hostToolSystemPrompt(this.request);
+    const appendPreset =
+      this.request.settings.systemPromptMode === "append-preset";
+    const writes: Promise<void>[] = [
       writeFile(
         toolFile,
         JSON.stringify({ name: HOST_SERVER, socket: socketPath, tools }),
         { mode: 0o600 },
       ),
-      writeFile(promptFile, hostToolSystemPrompt(this.request), {
-        mode: 0o600,
-      }),
       writeFile(mcpFile, JSON.stringify({ mcpServers }), { mode: 0o600 }),
-    ]);
+    ];
+    if (!appendPreset || promptText.length > 0)
+      writes.push(writeFile(promptFile, promptText, { mode: 0o600 }));
+    await Promise.all(writes);
     const args = [
       "-p",
       "--input-format",
@@ -443,8 +453,11 @@ class CliSession implements ClaudeDriverSession {
       "--include-partial-messages",
       "--permission-prompt-tool",
       "stdio",
-      "--system-prompt-file",
-      promptFile,
+      ...(appendPreset
+        ? promptText.length > 0
+          ? ["--append-system-prompt-file", promptFile]
+          : []
+        : ["--system-prompt-file", promptFile]),
       "--model",
       this.request.model,
       "--tools",
@@ -494,15 +507,10 @@ class CliSession implements ClaudeDriverSession {
         this.emit(event);
       }
     });
-    this.child = spawn(executable, args, {
-      cwd: this.request.identity.cwd,
-      env,
-      stdio: "pipe",
-      detached: true,
-    });
     let framesEnded = false;
     let eofTimer: ReturnType<typeof setTimeout> | undefined;
     let groupTimer: ReturnType<typeof setTimeout> | undefined;
+    let stdoutGraceTimer: ReturnType<typeof setTimeout> | undefined;
     const finishFrames = () => {
       if (framesEnded) return;
       framesEnded = true;
@@ -512,38 +520,118 @@ class CliSession implements ClaudeDriverSession {
         this.fail("protocol", "Invalid trailing Claude JSON frame");
       }
     };
-    const killGroup = (signal: NodeJS.Signals) => {
-      if (!this.child.pid) return;
-      try {
-        process.kill(-this.child.pid, signal);
-      } catch {
-        /* already gone */
-      }
-    };
-    this.child.once("exit", () => {
-      if (this.closed) return;
-      killGroup("SIGTERM");
-      groupTimer = setTimeout(() => killGroup("SIGKILL"), this.shutdown);
-    });
-    this.exited = new Promise((resolve) => {
-      this.child.once("close", (code, signal) => {
-        clearTimeout(eofTimer);
-        clearTimeout(groupTimer);
-        this.stderr += this.stderrDecoder.end();
-        finishFrames();
-        if (!this.closed) {
-          if (code !== 0)
-            this.fail(
-              "runtime",
-              `Claude exited (${signal ?? code ?? "unknown"}); stderr bytes: ${this.stderrBytes}`,
-            );
-          else if (this.active)
-            this.fail("transport", "Claude closed without a terminal result");
-          else void this.close();
-        }
-        resolve();
+    let spawnError: Error | undefined;
+    let defaultChild: ReturnType<typeof spawn> | undefined;
+    if (this.options.spawnProcess) {
+      this.customSpawn = true;
+      this.child = this.options.spawnProcess({
+        command: executable,
+        args: [...args],
+        cwd: this.request.identity.cwd,
+        env,
+        signal: this.spawnAbort.signal,
       });
-    });
+      this.exited = new Promise((resolve) => {
+        let settled = false;
+        const onError = (error: Error) => {
+          if (
+            error.name !== "AbortError" &&
+            (this.child.pid === undefined ||
+              this.child.exitCode !== null ||
+              this.child.signalCode != null)
+          )
+            finalize(null, null, true);
+        };
+        const finalize = (
+          code: number | null,
+          signal: NodeJS.Signals | null,
+          fromError = false,
+        ) => {
+          if (settled) return;
+          settled = true;
+          this.exitedResolved = true;
+          this.child.off("error", onError);
+          clearTimeout(eofTimer);
+          clearTimeout(groupTimer);
+          clearTimeout(stdoutGraceTimer);
+          this.stderr += this.stderrDecoder.end();
+          finishFrames();
+          if (!this.closed && !fromError) {
+            if (code !== 0)
+              this.fail(
+                "runtime",
+                `Claude exited (${signal ?? code ?? "unknown"}); stderr bytes: ${this.stderrBytes}`,
+              );
+            else if (this.active)
+              this.fail("transport", "Claude closed without a terminal result");
+            else void this.close();
+          }
+          resolve();
+        };
+        const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+          if (settled) return;
+          if (!this.closed && !this.child.stdout.readableEnded) {
+            const done = () => finalize(code, signal);
+            this.child.stdout.once("end", done);
+            stdoutGraceTimer = setTimeout(
+              () => {
+                this.child.stdout.off("end", done);
+                done();
+              },
+              Math.min(200, Math.max(25, this.shutdown)),
+            );
+            return;
+          }
+          finalize(code, signal);
+        };
+        this.child.once("exit", onExit);
+        this.child.on("error", onError);
+        if (this.child.exitCode !== null || this.child.signalCode != null)
+          onExit(this.child.exitCode, this.child.signalCode ?? null);
+      });
+    } else {
+      const child = spawn(executable, args, {
+        cwd: this.request.identity.cwd,
+        env,
+        stdio: "pipe",
+        detached: true,
+      });
+      defaultChild = child;
+      this.child = child;
+      const killGroup = (signal: NodeJS.Signals) => {
+        if (!child.pid) return;
+        try {
+          process.kill(-child.pid, signal);
+        } catch {
+          /* already gone */
+        }
+      };
+      child.once("exit", () => {
+        if (this.closed) return;
+        killGroup("SIGTERM");
+        groupTimer = setTimeout(() => killGroup("SIGKILL"), this.shutdown);
+      });
+      this.exited = new Promise((resolve) => {
+        child.once("close", (code, signal) => {
+          this.exitedResolved = true;
+          clearTimeout(eofTimer);
+          clearTimeout(groupTimer);
+          this.stderr += this.stderrDecoder.end();
+          finishFrames();
+          if (!this.closed) {
+            if (code !== 0)
+              this.fail(
+                "runtime",
+                `Claude exited (${signal ?? code ?? "unknown"}); stderr bytes: ${this.stderrBytes}`,
+              );
+            else if (this.active)
+              this.fail("transport", "Claude closed without a terminal result");
+            else void this.close();
+          }
+          resolve();
+        });
+      });
+    }
     this.child.stdout.on("data", (chunk: Buffer) => {
       try {
         frames.push(chunk);
@@ -569,29 +657,34 @@ class CliSession implements ClaudeDriverSession {
     this.child.stdout.on("error", () =>
       this.fail("transport", "Claude stdout failed"),
     );
-    this.child.stderr.on("error", () =>
-      this.fail("transport", "Claude stderr failed"),
-    );
-    this.child.stderr.on("data", (chunk: Buffer) => {
-      this.stderrBytes += chunk.length;
-      this.stderr = (this.stderr + this.stderrDecoder.write(chunk)).slice(
-        -65536,
+    if (this.child.stderr) {
+      this.child.stderr.on("error", () =>
+        this.fail("transport", "Claude stderr failed"),
       );
-    });
+      this.child.stderr.on("data", (chunk: Buffer) => {
+        this.stderrBytes += chunk.length;
+        this.stderr = (this.stderr + this.stderrDecoder.write(chunk)).slice(
+          -65536,
+        );
+      });
+    }
     this.child.stdin.on("error", () =>
       this.fail(
         "transport",
         "Claude stdin failed (EPIPE or transport failure)",
       ),
     );
-    this.child.on("error", () =>
-      this.fail("spawn", "Claude process failed to spawn"),
-    );
-    await new Promise<void>((resolve, reject) => {
-      this.child.once("spawn", resolve);
-      this.child.once("error", reject);
+    this.child.on("error", (error) => {
+      spawnError ??= error;
+      this.fail("spawn", "Claude process failed to spawn");
     });
-    const initialized = await this.controls.request(
+    if (defaultChild) {
+      await new Promise<void>((resolve, reject) => {
+        defaultChild.once("spawn", resolve);
+        defaultChild.once("error", reject);
+      });
+    }
+    const init = this.controls.request(
       {
         subtype: "initialize",
         hooks:
@@ -606,6 +699,22 @@ class CliSession implements ClaudeDriverSession {
       },
       Math.max(1000, this.shutdown * 5),
     );
+    const initialized = this.customSpawn
+      ? await new Promise<Record<string, unknown>>((resolve, reject) => {
+          const onError = (error: Error) => reject(error);
+          this.child.once("error", onError);
+          init.then(
+            (value) => {
+              this.child.off("error", onError);
+              resolve(value);
+            },
+            (error) => {
+              this.child.off("error", onError);
+              reject(spawnError ?? error);
+            },
+          );
+        })
+      : await init;
     if (this.request.settings.effort) {
       const models = initialized.models;
       const model = Array.isArray(models)
@@ -964,6 +1073,14 @@ class CliSession implements ClaudeDriverSession {
     this.child?.stdin.end();
     const pid = this.child?.pid;
     const kill = (signal: NodeJS.Signals) => {
+      if (this.customSpawn) {
+        try {
+          this.child?.kill(signal);
+        } catch {
+          /* already gone */
+        }
+        return;
+      }
       if (!pid) return;
       try {
         process.kill(-pid, signal);
@@ -977,26 +1094,34 @@ class CliSession implements ClaudeDriverSession {
         this.exited,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
+            if (this.customSpawn) this.spawnAbort.abort();
             kill("SIGTERM");
             resolve();
           }, this.shutdown);
         }),
       ]);
     if (timer) clearTimeout(timer);
-    // Also terminate orphaned MCP grandchildren after the CLI leader exits.
-    kill("SIGTERM");
-    if (this.exited)
+    if (!this.customSpawn) {
+      // Also terminate orphaned MCP grandchildren after the CLI leader exits.
+      kill("SIGTERM");
+    }
+    if (this.exited && !this.exitedResolved) {
+      let escalated = false;
       await Promise.race([
         this.exited,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
+            escalated = true;
             kill("SIGKILL");
             resolve();
           }, this.shutdown);
         }),
       ]);
-    if (timer) clearTimeout(timer);
-    kill("SIGKILL");
+      if (timer) clearTimeout(timer);
+      if (!this.customSpawn && !escalated) kill("SIGKILL");
+    } else if (!this.customSpawn) {
+      kill("SIGKILL");
+    }
     if (this.exited) await this.exited;
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();

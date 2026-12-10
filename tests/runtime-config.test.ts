@@ -151,4 +151,22 @@ describe("shared entrypoint configuration", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("parses optional PI_CLAUDE_SYSTEM_PROMPT_MODE and rejects unsupported values", () => {
+    expect(
+      readRuntimeConfiguration({}).settings.systemPromptMode,
+    ).toBeUndefined();
+    expect(
+      readRuntimeConfiguration({ PI_CLAUDE_SYSTEM_PROMPT_MODE: "replace" })
+        .settings.systemPromptMode,
+    ).toBe("replace");
+    expect(
+      readRuntimeConfiguration({
+        PI_CLAUDE_SYSTEM_PROMPT_MODE: "append-preset",
+      }).settings.systemPromptMode,
+    ).toBe("append-preset");
+    expect(() =>
+      readRuntimeConfiguration({ PI_CLAUDE_SYSTEM_PROMPT_MODE: "invalid" }),
+    ).toThrow("PI_CLAUDE_SYSTEM_PROMPT_MODE must be replace or append-preset");
+  });
 });

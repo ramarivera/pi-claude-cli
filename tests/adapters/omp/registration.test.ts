@@ -158,4 +158,79 @@ describe("OMP discovery and native registration", () => {
       auth: { mode: "claude-login" },
     });
   });
+
+  it("forwards per-round usage reports to the opt-in onRoundUsage hook", async () => {
+    const host = setup();
+    const onRoundUsage = vi.fn();
+    const backend: ClaudeRuntime = {
+      async *streamRound(request) {
+        yield {
+          type: "round_end",
+          roundId: request.roundId,
+          reason: "stop",
+          content: [{ type: "text", text: "ok" }],
+          pendingToolCallIds: [],
+          model: "claude-haiku-4-5",
+          usage: {
+            inputTokens: 10,
+            outputTokens: 2,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0.001,
+            modelUsage: { "claude-haiku-4-5": { inputTokens: 10 } },
+          },
+          callUsage: [
+            {
+              messageId: "m1",
+              model: "claude-haiku-4-5",
+              usage: {
+                inputTokens: 10,
+                outputTokens: 2,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+              },
+            },
+          ],
+        };
+      },
+      invalidate: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      closeAll: vi.fn(async () => {}),
+    };
+    registerOmpAdapter(host.api, {
+      configuration: readRuntimeConfiguration({ PI_CLAUDE_DRIVER: "sdk" }),
+      runtimeFactory: async () => backend,
+      onRoundUsage,
+    });
+    const start = host.on.mock.calls.find(
+      ([name]) => name === "session_start",
+    )?.[1] as (event: unknown, ctx: ExtensionContext) => void;
+    start({ type: "session_start" }, {
+      cwd: "/native-cwd",
+      agent: { kind: "main", id: "Main", name: "main", depth: 0 },
+      sessionManager: { getSessionId: () => "host" },
+      ui: { setStatus: vi.fn() },
+    } as unknown as ExtensionContext);
+    const nativeStream = host.provider().streamSimple?.(
+      {
+        id: "claude-haiku-4-5",
+        api: "pi-claude-cli",
+        provider: "pi-claude-cli",
+        reasoning: false,
+      } as Model,
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      { cwd: "/native-cwd" },
+    );
+    await nativeStream?.result();
+    expect(onRoundUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: "stop",
+        model: "claude-haiku-4-5",
+        costKnown: true,
+        usage: expect.objectContaining({
+          modelUsage: { "claude-haiku-4-5": { inputTokens: 10 } },
+        }),
+      }),
+    );
+  });
 });
