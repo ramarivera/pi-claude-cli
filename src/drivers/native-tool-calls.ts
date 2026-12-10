@@ -163,6 +163,18 @@ export class NativeResultWaiters {
     });
   }
 
+  /** The host acknowledged the call; keep nothing more for it. */
+  forget(id: string): void {
+    if (this.waiters.has(id)) return;
+    this.projected.delete(id);
+    this.results.delete(id);
+  }
+
+  /** Bookkeeping currently held, for tests and diagnostics. */
+  get size(): number {
+    return this.projected.size + this.results.size + this.waiters.size;
+  }
+
   fail(id: string, reason: string): void {
     this.projected.delete(id);
     this.results.delete(id);

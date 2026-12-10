@@ -116,7 +116,22 @@ An OMP extension that embeds the adapter can run Claude's own tool calls through
 registerOmpAdapter(api, { nativeToolCalls: "visible" });
 ```
 
-For every enabled native tool (`PI_CLAUDE_INTERNAL_TOOLS`) the adapter registers an OMP tool named `claude_` plus the snake-case native name (`claude_bash`, `claude_read`, `claude_notebook_edit`). The approval tier is `read` for Read, Glob and Grep, `write` for Edit, Write and NotebookEdit, and `exec` for everything else. When Claude calls one of its own tools, the round ends with that OMP tool call, carrying Claude's tool use id and input. Claude's PreToolUse hook holds the native call. OMP then runs the call through its normal pipeline (approval, extension `tool_call` vetoes, `tool_execution_start`/`tool_execution_end`). Running it allows the native call, waits for Claude's own result and returns it as the tool result. If OMP blocks the call, its error result denies the native call with that text. The next round continues the same Claude turn. A deactivated `claude_<name>` tool turns that native tool off for the round. Subagent calls aren't projected.
+For every enabled native tool (`PI_CLAUDE_INTERNAL_TOOLS`) the adapter registers an OMP tool named `claude_` plus the snake-case native name (`claude_bash`, `claude_read`, `claude_notebook_edit`). The approval tier is `read` for Read, Glob and Grep, `write` for Edit, Write and NotebookEdit, and `exec` for everything else. When Claude calls one of its own tools, the round ends with that OMP tool call, carrying Claude's tool use id and input. Claude's PreToolUse hook holds the native call. OMP then runs the call through its normal pipeline (approval, extension `tool_call` vetoes, `tool_execution_start`/`tool_execution_end`). Running it allows the native call, waits for Claude's own result and returns it as the tool result. If OMP blocks the call, its error result denies the native call with that text. The next round continues the same Claude turn. A deactivated `claude_<name>` tool turns that native tool off for the round.
+
+#### Which calls `visible` covers
+
+| Call                                        | With `visible` alone                              | With `visible` and a `nativeToolPolicy`                                     |
+| ------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------- |
+| Main conversation, tool in the enabled list | OMP runs `claude_<name>` and its pipeline decides | The policy decides first. An allowed call then goes through OMP's pipeline. |
+| Subagent call                               | Runs inside Claude Code with no host decision     | The policy decides (`owner: "subagent"`, with `agentId`)                    |
+| User MCP tool (`mcp__<server>__*`)          | Runs inside Claude Code with no host decision     | The policy decides                                                          |
+| Tool outside the enabled list               | Claude Code doesn't offer it                      | Claude Code doesn't offer it                                                |
+
+For a say on every call, use both options. The policy covers subagent and user MCP calls, and OMP's pipeline covers the main conversation. To leave main-conversation calls to OMP's pipeline alone, have the policy allow them and decide only the rest, using `owner` and the tool name.
+
+#### A call Claude holds behind an earlier result
+
+Claude can run a batch one call at a time. Sometimes a later call's hook doesn't arrive until an earlier host tool's result does, and OMP only sends that result in its next round. When OMP runs such a `claude_<name>` tool and the hook hasn't arrived within 2 seconds, the tool returns a note ("Allowed. Claude runs this call after the earlier calls in its batch…") instead of Claude's output. The call is then allowed when OMP's next round delivers that note, and it is never denied for this reason. In this case only, OMP's `tool_execution_end` doesn't carry Claude's real result. Claude still uses its real result, and the result is still reported as a `native_tool_result` driver event on the runtime's round stream. The OMP adapter doesn't forward that event to OMP's RPC stream or to `pi.events`.
 
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 

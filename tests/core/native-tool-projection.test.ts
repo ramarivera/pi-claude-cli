@@ -11,7 +11,10 @@ import type {
   InteractionResponse,
 } from "../../src/contracts/index.js";
 import { createClaudeEventNormalizer } from "../../src/core/index.js";
-import { createClaudeRuntime } from "../../src/core/runtime.js";
+import {
+  createClaudeRuntime,
+  nativeBookkeepingSize,
+} from "../../src/core/runtime.js";
 
 describe("normalizer projection of native tool use", () => {
   const normalizer = (nativeToolCalls?: "host") =>
@@ -372,5 +375,102 @@ describe("runtime projection of native calls", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps no native bookkeeping once the host acknowledges each call", async () => {
+    const { value, sessions } = driver();
+    const runtime = createClaudeRuntime({ driver: value });
+    const transcript: HostRoundRequest["transcript"][number][] = [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+    ];
+    const emitCall = (session: Session, index: number) => {
+      const call = { ...projectedCall, id: `toolu_${index}` };
+      session.emit({ type: "message_start", messageId: `m${index}` });
+      session.emit({
+        type: "content_start",
+        messageId: `m${index}`,
+        index: 0,
+        content: call,
+      });
+      session.emit({ type: "content_end", messageId: `m${index}`, index: 0 });
+      session.emit({
+        type: "native_tool_use",
+        call: { ...call, name: "Bash" },
+        owner: "claude",
+      });
+      session.emit({
+        type: "message_end",
+        messageId: `m${index}`,
+        stopReason: "tool_use",
+      });
+      session.emit({ type: "host_tool_request", call });
+      return call;
+    };
+    let pending: HostRoundRequest = round;
+    for (let index = 1; index <= 20; index++) {
+      const events: ClaudeRoundEvent[] = [];
+      const done = (async () => {
+        for await (const event of runtime.streamRound(pending))
+          events.push(event);
+      })();
+      await vi.waitFor(() => expect(sessions).toHaveLength(1));
+      const session = sessions[0]!;
+      const call = emitCall(session, index);
+      await done;
+      expect(events.at(-1)).toMatchObject({
+        type: "round_end",
+        reason: "toolUse",
+      });
+      const released = runtime.releaseNativeToolCall!(call.id);
+      session.emit({
+        type: "native_tool_result",
+        toolUseId: call.id,
+        content: [{ type: "text", text: `out ${index}` }],
+        isError: false,
+      });
+      const result = { ...(await released), toolName: "claude_bash" };
+      transcript.push(
+        { role: "assistant", content: [call], stopReason: "toolUse" },
+        { role: "tool_result", ...result },
+      );
+      pending = {
+        ...round,
+        roundId: `r${index + 1}`,
+        transcript: [...transcript],
+        input: { kind: "tool-results", results: [result] },
+      };
+    }
+    const last: ClaudeRoundEvent[] = [];
+    const done = (async () => {
+      for await (const event of runtime.streamRound(pending)) last.push(event);
+    })();
+    const session = sessions[0]!;
+    await vi.waitFor(() =>
+      expect(session.delivered.length).toBeGreaterThanOrEqual(20),
+    );
+    session.emit({ type: "message_start", messageId: "final" });
+    session.emit({
+      type: "content_start",
+      messageId: "final",
+      index: 0,
+      content: { type: "text", text: "done" },
+    });
+    session.emit({ type: "content_end", messageId: "final", index: 0 });
+    session.emit({
+      type: "message_end",
+      messageId: "final",
+      stopReason: "end_turn",
+    });
+    session.emit({
+      type: "turn_end",
+      status: "success",
+      subtype: "success",
+      isError: false,
+    });
+    await done;
+    expect(last.at(-1)).toMatchObject({ type: "round_end", reason: "stop" });
+    expect(sessions).toHaveLength(1);
+    expect(nativeBookkeepingSize(runtime)).toBe(0);
+    await runtime.closeAll();
   });
 });

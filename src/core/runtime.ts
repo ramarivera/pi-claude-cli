@@ -337,6 +337,12 @@ function acknowledgesMessage(
 }
 
 /** The selected driver is the only transport; no cross-driver retry or global state. */
+/** Native projection entries a runtime holds, for leak checks. */
+const nativeBookkeeping = new WeakMap<ClaudeRuntime, () => number>();
+export function nativeBookkeepingSize(runtime: ClaudeRuntime): number {
+  return nativeBookkeeping.get(runtime)?.() ?? 0;
+}
+
 /** How long a host's early release waits for Claude's hook to park. */
 const NATIVE_PARK_GRACE_MS = 2000;
 
@@ -1663,7 +1669,7 @@ export function createClaudeRuntime(
     return operation;
   };
 
-  return {
+  const runtime: ClaudeRuntime = {
     async releaseNativeToolCall(toolUseId, signal) {
       if (!nativeResults.isProjected(toolUseId))
         throw new Error(`No projected native call ${toolUseId} is waiting`);
@@ -1860,6 +1866,9 @@ export function createClaudeRuntime(
               clearTimeout(session.parked.get(result.toolCallId)?.timer);
               session.parked.delete(result.toolCallId);
               session.delivered.set(result.toolCallId, result);
+              // The host acknowledged this call: drop native bookkeeping.
+              releasedNative.delete(result.toolCallId);
+              nativeResults.forget(result.toolCallId);
             }
             if (
               request.input.steering?.length &&
@@ -1991,4 +2000,9 @@ export function createClaudeRuntime(
       sessions.clear();
     },
   };
+  nativeBookkeeping.set(
+    runtime,
+    () => releasedNative.size + nativeResults.size,
+  );
+  return runtime;
 }
