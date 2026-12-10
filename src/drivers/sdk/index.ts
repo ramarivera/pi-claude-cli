@@ -248,30 +248,7 @@ class SdkSession implements ClaudeDriverSession {
                           projected: this.projected,
                           emit: (call) =>
                             this.emit({ type: "host_tool_request", call }),
-                          askHost: (id, name, toolInput, signal) =>
-                            this.parkInteraction(
-                              `pretooluse-${id}`,
-                              "tool-use",
-                              signal,
-                              preToolUseOutput({
-                                behavior: "deny",
-                                message: "Host tool decision was cancelled",
-                              }),
-                              (response) => {
-                                if (response.kind !== "tool-use")
-                                  throw new Error(
-                                    "Tool-use response kind mismatch",
-                                  );
-                                return preToolUseOutput(response.decision);
-                              },
-                              {
-                                kind: "tool-use",
-                                requestId: `pretooluse-${id}`,
-                                toolUseId: id,
-                                toolName: name,
-                                input: toolInput,
-                              },
-                            ),
+                          park: (...args) => this.parkInteraction(...args),
                         },
                         input,
                         toolUseId,

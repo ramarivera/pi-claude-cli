@@ -2,7 +2,8 @@ import type { HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import type {
   DriverSessionRequest,
   HostToolCall,
-  JsonObject,
+  InteractionRequest,
+  InteractionResponse,
 } from "../../contracts/index.js";
 import { hostToolName } from "../host-tool-prompt.js";
 import {
@@ -16,11 +17,14 @@ export interface NativeToolHookContext {
   request: DriverSessionRequest;
   projected: ProjectedNativeCalls;
   emit: (call: HostToolCall) => void;
-  askHost: (
-    toolUseId: string,
-    toolName: string,
-    input: JsonObject,
+  /** The SDK session's interaction parking, for a `tool-use` decision. */
+  park: (
+    requestId: string,
+    kind: "tool-use",
     signal: AbortSignal,
+    cancelled: HookJSONOutput,
+    project: (response: InteractionResponse) => HookJSONOutput,
+    request: Extract<InteractionRequest, { kind: "tool-use" }>,
   ) => Promise<HookJSONOutput>;
 }
 
@@ -59,10 +63,25 @@ export async function nativeToolHook(
     );
   if (!request.settings.nativeToolGate)
     return preToolUseOutput({ behavior: "allow" });
-  return context.askHost(
-    id,
-    input.tool_name,
-    jsonObject(input.tool_input),
+  return context.park(
+    `pretooluse-${id}`,
+    "tool-use",
     signal,
+    preToolUseOutput({
+      behavior: "deny",
+      message: "Host tool decision was cancelled",
+    }),
+    (response) => {
+      if (response.kind !== "tool-use")
+        throw new Error("Tool-use response kind mismatch");
+      return preToolUseOutput(response.decision);
+    },
+    {
+      kind: "tool-use",
+      requestId: `pretooluse-${id}`,
+      toolUseId: id,
+      toolName: input.tool_name,
+      input: jsonObject(input.tool_input),
+    },
   );
 }

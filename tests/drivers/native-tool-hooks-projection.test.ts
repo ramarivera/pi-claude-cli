@@ -135,7 +135,7 @@ describe("SDK PreToolUse under projection", () => {
         request: request(),
         projected,
         emit: (call) => announced.push(call),
-        askHost: async () => ({}),
+        park: async () => ({}),
       },
       hookInput(),
       "toolu_1",
