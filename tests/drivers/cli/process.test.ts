@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +12,7 @@ import type {
   DriverSessionRequest,
   HostToolResult,
   JsonObject,
+  SpawnProcessOptions,
   UnsequencedClaudeDriverEvent,
 } from "../../../src/contracts/index.js";
 import { createCliDriver } from "../../../src/drivers/cli/index.js";
@@ -113,6 +115,7 @@ afterEach(async () => {
 async function open(
   extraEnv: Record<string, string | undefined> = {},
   override?: DriverSessionRequest,
+  extraOptions: Partial<DriverFactoryOptions> = {},
 ) {
   await chmod(fixture, 0o755);
   const directory = await mkdtemp(join(tmpdir(), "pcc-cli-test-"));
@@ -137,6 +140,7 @@ async function open(
     normalizerFactory: normalizer,
     environment: { ...cleanEnv, PCC_RECEIPT: receipt, ...extraEnv },
     shutdownTimeoutMs: 60,
+    ...extraOptions,
   });
   const session = await driver.openSession(override ?? request());
   cleanup.push(() => session.close());
@@ -869,6 +873,180 @@ it("admits active queued input on the retained turn after a native result and pr
   expect(terminal).toMatchObject({
     commandIds: [commandId, commandId],
     attribution: { turnId: "retained" },
+  });
+});
+
+describe("custom process spawner", () => {
+  it("delegates child creation to spawnProcess, runs a turn, and closes cleanly", async () => {
+    const calls: SpawnProcessOptions[] = [];
+    const { session, iterator, receipt } = await open({}, undefined, {
+      spawnProcess(spawnOptions) {
+        calls.push(spawnOptions);
+        return spawn(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          stdio: "pipe",
+        });
+      },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].command).toBe(fixture);
+    expect(calls[0].args).toContain("-p");
+    expect(calls[0].cwd).toBe(process.cwd());
+    expect(calls[0].signal.aborted).toBe(false);
+
+    await session.submitPrompt({
+      turnId: "spawn-turn",
+      content: [{ type: "text", text: "fragment" }],
+    });
+    const terminal = await until(
+      iterator,
+      (event) => event.type === "turn_end",
+    );
+    expect(terminal).toMatchObject({ status: "success" });
+
+    await session.close();
+    expect(calls[0].signal.aborted).toBe(false);
+    const recorded = JSON.parse(await readFile(receipt, "utf8")) as {
+      args: string[];
+    };
+    expect(recorded.args).toContain("-p");
+  });
+
+  it("aborts the spawn signal and sends kill on close when a custom-spawned process hangs", async () => {
+    let abortObserved = false;
+    const signals: NodeJS.Signals[] = [];
+    let childPid: number | undefined;
+    const { session } = await open({ PCC_HANG: "1" }, undefined, {
+      shutdownTimeoutMs: 40,
+      spawnProcess(spawnOptions) {
+        spawnOptions.signal.addEventListener("abort", () => {
+          abortObserved = true;
+        });
+        const child = spawn(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          signal: spawnOptions.signal,
+          stdio: "pipe",
+        });
+        childPid = child.pid;
+        cleanup.push(async () => {
+          if (childPid) {
+            try {
+              process.kill(childPid, "SIGKILL");
+            } catch {
+              /* already exited */
+            }
+          }
+        });
+        const originalKill = child.kill.bind(child);
+        child.kill = ((signal?: NodeJS.Signals | number) => {
+          if (typeof signal === "string") signals.push(signal);
+          return originalKill(signal);
+        }) as typeof child.kill;
+        return child;
+      },
+    });
+    await session.close();
+    expect(abortObserved).toBe(true);
+    expect(signals).toContain("SIGTERM");
+    expect(signals).toContain("SIGKILL");
+    expect(childPid).toBeTypeOf("number");
+    expect(() => process.kill(childPid!, 0)).toThrow();
+  });
+
+  it("rejects promptly without hanging when spawnProcess emits a spawn error", async () => {
+    await expect(
+      open({}, undefined, {
+        shutdownTimeoutMs: 50,
+        spawnProcess() {
+          return spawn("/definitely-nonexistent-wrapper-binary", [], {
+            stdio: "pipe",
+          });
+        },
+      }),
+    ).rejects.toThrow(/ENOENT/i);
+  });
+
+  it("supports a minimal SpawnedProcessHandle without stderr, spawn, or close events", async () => {
+    let spawnCalled = false;
+    const { session, iterator } = await open({}, undefined, {
+      spawnProcess(spawnOptions) {
+        spawnCalled = true;
+        const child = spawn(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        return {
+          stdin: child.stdin,
+          stdout: child.stdout,
+          get killed() {
+            return child.killed;
+          },
+          get exitCode() {
+            return child.exitCode;
+          },
+          get signalCode() {
+            return child.signalCode;
+          },
+          kill: (signal: NodeJS.Signals) => child.kill(signal),
+          on: (event: "exit" | "error", listener: (...args: any[]) => void) => {
+            child.on(event, listener);
+          },
+          once: (
+            event: "exit" | "error",
+            listener: (...args: any[]) => void,
+          ) => {
+            child.once(event, listener);
+          },
+          off: (
+            event: "exit" | "error",
+            listener: (...args: any[]) => void,
+          ) => {
+            child.off(event, listener);
+          },
+        };
+      },
+    });
+    expect(spawnCalled).toBe(true);
+    await session.submitPrompt({
+      turnId: "minimal-spawn",
+      content: [{ type: "text", text: "fragment" }],
+    });
+    const terminal = await until(
+      iterator,
+      (event) => event.type === "turn_end",
+    );
+    expect(terminal).toMatchObject({ status: "success" });
+    await session.close();
+  });
+
+  it("reports non-zero exit and sanitized stderr for a custom-spawned process", async () => {
+    const { session, iterator } = await open({}, undefined, {
+      spawnProcess(spawnOptions) {
+        return spawn(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          stdio: "pipe",
+        });
+      },
+    });
+    await session.submitPrompt({
+      turnId: "nonzero-spawn",
+      content: [{ type: "text", text: "nonzero" }],
+    });
+    const failure = await until(
+      iterator,
+      (event) => event.type === "session_error",
+    );
+    expect(failure).toMatchObject({
+      type: "session_error",
+      error: {
+        code: "runtime",
+        message: expect.stringContaining("Claude exited (7)"),
+      },
+    });
   });
 });
 

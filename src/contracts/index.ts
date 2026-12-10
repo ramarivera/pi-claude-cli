@@ -1,3 +1,5 @@
+import type { Readable, Writable } from "node:stream";
+
 /** The two hosts and two transports share only this versioned, data-only seam. */
 export const CONTRACT_VERSION = 1 as const;
 
@@ -492,6 +494,44 @@ export interface ClaudeDriver {
   openSession(request: DriverSessionRequest): Promise<ClaudeDriverSession>;
 }
 
+export interface SpawnProcessOptions {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string | undefined>;
+  signal: AbortSignal;
+}
+
+export interface SpawnedProcessHandle {
+  stdin: Writable;
+  stdout: Readable;
+  stderr?: Readable | null;
+  readonly pid?: number;
+  readonly killed: boolean;
+  readonly exitCode: number | null;
+  readonly signalCode?: NodeJS.Signals | null;
+  kill(signal: NodeJS.Signals): boolean;
+  on(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  once(event: "error", listener: (error: Error) => void): void;
+  off(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  off(event: "error", listener: (error: Error) => void): void;
+}
+
+export type ProcessSpawner = (
+  options: SpawnProcessOptions,
+) => SpawnedProcessHandle;
+
 export interface DriverFactoryOptions {
   /** Composition root supplies the shared production envelope normalizer. */
   normalizerFactory?: ClaudeEventNormalizerFactory;
@@ -500,6 +540,8 @@ export interface DriverFactoryOptions {
   /** When false, spawn with only the provided environment entries instead of inheriting process.env. Default: true. */
   inheritEnvironment?: boolean;
   shutdownTimeoutMs?: number;
+  /** Optional hook to wrap or supervise the spawned Claude process on both transports. */
+  spawnProcess?: ProcessSpawner;
 }
 export type ClaudeDriverFactory = (
   options?: DriverFactoryOptions,

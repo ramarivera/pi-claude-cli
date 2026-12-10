@@ -211,6 +211,12 @@ class SdkSession implements ClaudeDriverSession {
             }
           : promptText,
       pathToClaudeCodeExecutable: options.executable,
+      ...(options.spawnProcess
+        ? {
+            spawnClaudeCodeProcess: (spawnOptions) =>
+              options.spawnProcess!(spawnOptions),
+          }
+        : {}),
       env: {
         ...this.env,
         MCP_TOOL_TIMEOUT: String(request.settings.toolResultTimeoutMs),
