@@ -941,3 +941,60 @@ describe("CLI system prompt preset append mode", () => {
     }
   });
 });
+
+describe("CLI environment allowlist (inheritEnvironment)", () => {
+  it("excludes parent process.env when inheritEnvironment is false and preserves default inheritance otherwise", async () => {
+    const priorMarker = process.env.PCC_INHERITED_HOST_MARKER;
+    const priorToken = process.env.ANTHROPIC_AUTH_TOKEN;
+    process.env.PCC_INHERITED_HOST_MARKER = "parent-secret-marker";
+    process.env.ANTHROPIC_AUTH_TOKEN = "parent-auth-token";
+    const dir = await mkdtemp(join(tmpdir(), "pcc-env-allow-"));
+    try {
+      await chmod(fixture, 0o755);
+      const isolatedReceipt = join(dir, "isolated.json");
+      const isolatedSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        inheritEnvironment: false,
+        environment: {
+          PATH: process.env.PATH,
+          PCC_RECEIPT: isolatedReceipt,
+          ALLOWED_HOST_VAR: "ok",
+          OMITTED_VAR: undefined,
+        },
+      }).openSession(request());
+      cleanup.push(() => isolatedSession.close());
+      const isolated = JSON.parse(await readFile(isolatedReceipt, "utf8")) as {
+        envKeys: string[];
+      };
+      expect(isolated.envKeys).toContain("ALLOWED_HOST_VAR");
+      expect(isolated.envKeys).not.toContain("PCC_INHERITED_HOST_MARKER");
+      expect(isolated.envKeys).not.toContain("ANTHROPIC_AUTH_TOKEN");
+      expect(isolated.envKeys).not.toContain("OMITTED_VAR");
+
+      const inheritedReceipt = join(dir, "inherited.json");
+      const inheritedSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        environment: {
+          PCC_RECEIPT: inheritedReceipt,
+          ANTHROPIC_AUTH_TOKEN: undefined,
+        },
+      }).openSession(request());
+      cleanup.push(() => inheritedSession.close());
+      const inherited = JSON.parse(
+        await readFile(inheritedReceipt, "utf8"),
+      ) as { envKeys: string[] };
+      expect(inherited.envKeys).toContain("PCC_INHERITED_HOST_MARKER");
+    } finally {
+      if (priorMarker === undefined)
+        delete process.env.PCC_INHERITED_HOST_MARKER;
+      else process.env.PCC_INHERITED_HOST_MARKER = priorMarker;
+      if (priorToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+      else process.env.ANTHROPIC_AUTH_TOKEN = priorToken;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

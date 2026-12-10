@@ -34,6 +34,7 @@ if (args.includes("--version")) {
           ? await readFile(appendSystemPromptFile, "utf8")
           : undefined,
         config,
+        envKeys: Object.keys(process.env).sort(),
         environment: {
           configDir: process.env.CLAUDE_CONFIG_DIR,
           hasKey: !!process.env.ANTHROPIC_API_KEY,

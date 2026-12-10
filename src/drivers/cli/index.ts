@@ -58,7 +58,14 @@ function environment(
   request: DriverSessionRequest,
   options: DriverFactoryOptions,
 ): NodeJS.ProcessEnv {
-  const env = { ...process.env, ...options.environment };
+  const env: NodeJS.ProcessEnv =
+    options.inheritEnvironment === false ? {} : { ...process.env };
+  if (options.environment) {
+    for (const [key, value] of Object.entries(options.environment)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
   if (request.auth.mode === "claude-login") {
     const conflicts = AUTH_OVERRIDES.filter((name) => env[name]);
     if (conflicts.length)
