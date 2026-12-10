@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import type {
   McpServerConfig,
   Options,
@@ -26,6 +27,80 @@ import { jsonObject } from "./json.js";
 import { sdkError } from "./diagnostics.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { hostToolName, hostToolSystemPrompt } from "../host-tool-prompt.js";
+import {
+  compareStableVersions,
+  parseClaudeVersionOutput,
+} from "../../version-policy.js";
+
+const INITIALIZE_MCP_SERVERS_MIN_VERSION = "2.1.326";
+
+function resolveExternalExecutableMcpDelivery(
+  executable: string,
+  cwd: string,
+  env: Record<string, string | undefined>,
+  timeout: number,
+): Promise<Options["mcpServersDelivery"]> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const child = execFile(
+      executable,
+      ["--version"],
+      { cwd, env, timeout, killSignal: "SIGKILL", maxBuffer: 16384 },
+      (error, stdout) => {
+        if (error) {
+          settle(() =>
+            reject(
+              new Error(
+                `Claude executable version probe failed for SDK user MCP server delivery (${error.code ?? "spawn"})`,
+              ),
+            ),
+          );
+          return;
+        }
+        const version = parseClaudeVersionOutput(stdout);
+        if (!version) {
+          settle(() =>
+            reject(
+              new Error(
+                "Cannot determine Claude executable version for SDK user MCP server delivery; malformed stable release version",
+              ),
+            ),
+          );
+          return;
+        }
+        settle(() =>
+          resolve(
+            compareStableVersions(version, INITIALIZE_MCP_SERVERS_MIN_VERSION) <
+              0
+              ? "argv"
+              : undefined,
+          ),
+        );
+      },
+    );
+    const timer = setTimeout(() => {
+      settle(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* Process may have already exited. */
+        }
+        reject(
+          new Error(
+            "Claude executable version probe failed for SDK user MCP server delivery (ETIMEDOUT)",
+          ),
+        );
+      });
+    }, timeout);
+    timer.unref?.();
+  });
+}
 
 /** Narrow public lifecycle seam for labelled offline transport doubles. */
 export interface SdkQuery extends AsyncIterable<unknown> {
@@ -71,7 +146,7 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
       if (request.settings.effort !== undefined)
         env.CLAUDE_CODE_EFFORT_LEVEL = request.settings.effort;
       env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(
-        Math.max(2048, ...request.tools.map((tool) => tool.description.length)),
+        Math.max(4096, ...request.tools.map((tool) => tool.description.length)),
       );
       if (request.settings.maxOutputTokens !== undefined)
         env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(
@@ -87,9 +162,24 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
         hostMcpServerName: "host",
         requestedModel: request.model,
       });
+      const mcpServersDelivery =
+        options.executable && request.settings.userMcpServers.length > 0
+          ? await resolveExternalExecutableMcpDelivery(
+              options.executable,
+              request.identity.cwd,
+              env,
+              Math.max(1000, options.shutdownTimeoutMs ?? 5000),
+            )
+          : undefined;
       const query =
         options.query ?? (await (options.loadSdk ?? loadOfficialSdk)()).query;
-      const session = new SdkSession(request, options, normalizer, env);
+      const session = new SdkSession(
+        request,
+        options,
+        normalizer,
+        env,
+        mcpServersDelivery,
+      );
       await session.start(query);
       return session;
     },
@@ -148,6 +238,7 @@ class SdkSession implements ClaudeDriverSession {
     private readonly options: SdkDriverOptions,
     private readonly normalizer: ClaudeEventNormalizer,
     private readonly env: Record<string, string | undefined>,
+    private readonly mcpServersDelivery: Options["mcpServersDelivery"],
   ) {
     this.hostMcp = new HostMcpBridge(
       request.tools,
@@ -213,9 +304,13 @@ class SdkSession implements ClaudeDriverSession {
       settingSources: request.settings.settingSources
         ? [...request.settings.settingSources]
         : [],
+      permissionMode: "default",
       tools: [...request.settings.claudeTools],
       strictMcpConfig: true,
       mcpServers,
+      ...(this.mcpServersDelivery
+        ? { mcpServersDelivery: this.mcpServersDelivery }
+        : {}),
       allowedTools: request.tools.map((tool) => hostToolName(tool.name)),
       canUseTool: (toolName, input, context) => {
         if (this.hostMcp.ownsPermission(toolName, context.mcpServer))

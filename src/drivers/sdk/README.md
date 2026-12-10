@@ -3,7 +3,7 @@
 The public factory is `createSdkDriver`. Production composition injects the shared
 `normalizerFactory`; offline verification can inject `query` or `loadSdk`. The
 official Agent SDK is imported only when opening a session. Supported source
-contracts are Agent SDK 0.3.285, MCP SDK 1.31.0 and Claude Code 2.1.285. These
+contracts are Agent SDK 0.3.341, MCP SDK 1.31.0 and Claude Code 2.1.341. These
 versioned source contracts and offline tests aren't authenticated inference proof.
 
 The driver passes explicit cwd, model, system prompt, executable, effort and limits
@@ -44,7 +44,7 @@ the diagnostic observation `host-mcp-park`. Its data contains only `toolUseId`,
 don't emit a second observation. The observation shares session/turn/tool-use
 attribution and the normal monotonic event sequence.
 
-In installed Agent SDK 0.3.285, `readMessages()` starts `handleControlRequest()`
+In installed Agent SDK 0.3.341, `readMessages()` starts `handleControlRequest()`
 without awaiting it. The MCP control handler awaits its response independently;
 `readSdkMessages()` continues yielding frames from the input stream. The offline
 official-SDK regression uses a fake no-inference executable to emit

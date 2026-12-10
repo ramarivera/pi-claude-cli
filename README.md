@@ -7,8 +7,8 @@ Select the `pi-claude-cli` provider in the host's model picker. CLI is the defau
 ## Install the release
 
 ```text
-pi install npm:@ramarivera/pi-claude-cli@0.5.1
-omp plugin install @ramarivera/pi-claude-cli@0.5.1
+pi install npm:@ramarivera/pi-claude-cli@0.5.2
+omp plugin install @ramarivera/pi-claude-cli@0.5.2
 ```
 
 Authenticate with `claude auth login`, restart your host, and select a `pi-claude-cli/...` model. The npm package name is scoped; the provider ID stays `pi-claude-cli`. See [release instructions](docs/releasing.md) and [supported versions](docs/compatibility.md).
@@ -37,7 +37,7 @@ The package manifest exposes `pi.extensions` and `omp.extensions` for each host'
 For the published Python distribution, install into the interpreter that runs Hermes, then explicitly download and verify its worker before model calls:
 
 ```nu
-python -m pip install hermes-claude-bridge==0.5.1
+python -m pip install hermes-claude-bridge==0.5.2
 hermes-claude-bridge setup
 hermes-claude-bridge status
 hermes plugins enable pi-claude-cli

@@ -27,7 +27,10 @@ import { ControlChannel } from "./controls.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { HOST_MCP_NAME, hostToolSystemPrompt } from "../host-tool-prompt.js";
 
-import { createVersionCheck } from "../../version-policy.js";
+import {
+  createVersionCheck,
+  parseClaudeVersionOutput,
+} from "../../version-policy.js";
 
 const HOST_SERVER = HOST_MCP_NAME;
 export const MINIMUM_CLAUDE_VERSION = "2.1.285";
@@ -77,9 +80,9 @@ function environment(
   env.MCP_TOOL_TIMEOUT = String(request.settings.toolResultTimeoutMs);
   if (request.settings.effort !== undefined)
     env.CLAUDE_CODE_EFFORT_LEVEL = request.settings.effort;
-  // Claude 2.1.280 otherwise truncates native MCP instructions at 2048 characters.
+  // Claude 2.1.280 truncated MCP descriptions at 2048 chars; 2.1.296 raised the default to 4096.
   env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(
-    Math.max(2048, ...request.tools.map((tool) => tool.description.length)),
+    Math.max(4096, ...request.tools.map((tool) => tool.description.length)),
   );
   if (request.settings.maxOutputTokens !== undefined)
     env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(
@@ -108,12 +111,7 @@ function preflight(
           return;
         }
         try {
-          // Official --version is a stable triplet with an optional parenthesized
-          // product label. Anchor the whole output so banners/extra lines fail.
-          const match = /^(\d+\.\d+\.\d+)(?:[ \t]+\([^()\r\n]+\))?$/.exec(
-            stdout.trim(),
-          );
-          assertClaudeVersion(match?.[1] ?? "", env);
+          assertClaudeVersion(parseClaudeVersionOutput(stdout) ?? "", env);
         } catch (error) {
           reject(error);
           return;
@@ -427,6 +425,8 @@ class CliSession implements ClaudeDriverSession {
       "stream-json",
       "--verbose",
       "--include-partial-messages",
+      "--permission-mode",
+      "default",
       "--permission-prompt-tool",
       "stdio",
       "--system-prompt-file",

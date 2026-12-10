@@ -1,3 +1,7 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -284,6 +288,11 @@ describe("official SDK query (offline doubles)", () => {
     expect(t.options.env?.CLAUDE_CODE_EFFORT_LEVEL).toBe("high");
   });
   it("keeps long native tool instructions beyond Claude's default MCP description limit", async () => {
+    const shortRun = await open();
+    expect(shortRun.t.options.env?.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH).toBe(
+      "4096",
+    );
+
     const r = request();
     r.tools = [
       {
@@ -354,6 +363,7 @@ describe("official SDK query (offline doubles)", () => {
       maxTurns: 3,
       maxBudgetUsd: 0.1,
       tools: [],
+      permissionMode: "default",
       settingSources: [],
       strictMcpConfig: true,
       includePartialMessages: true,
@@ -873,4 +883,152 @@ it("admits active queued input after an original result and reactivates boundary
   });
   await session.close();
   expect(await idle).toMatchObject({ done: true });
+});
+
+describe("SDK external executable user MCP delivery policy", () => {
+  const offlineClaude = fileURLToPath(
+    new URL("../cli/offline-claude.mjs", import.meta.url),
+  );
+  const userMcpServer = {
+    name: "external",
+    config: {
+      type: "http" as const,
+      url: "https://example.invalid/mcp",
+      headers: { "X-Offline": "true" },
+    },
+  };
+
+  it("leaves mcpServersDelivery unset when no user MCP servers are configured", async () => {
+    await chmod(offlineClaude, 0o755);
+    const t = transport();
+    const r = request();
+    r.identity.cwd = process.cwd();
+    const session = await createSdkDriver({
+      query: t.query,
+      environment: { ...cleanEnvironment, PCC_VERSION: "2.1.285" },
+      executable: offlineClaude,
+      normalizerFactory,
+      shutdownTimeoutMs: 500,
+    }).openSession(r);
+    sessions.push(session);
+    expect(t.options.mcpServersDelivery).toBeUndefined();
+  });
+
+  it("sets mcpServersDelivery to argv for external executable 2.1.285 with user MCP servers", async () => {
+    await chmod(offlineClaude, 0o755);
+    const t = transport();
+    const r = request();
+    r.identity.cwd = process.cwd();
+    r.settings.userMcpServers = [userMcpServer];
+    const session = await createSdkDriver({
+      query: t.query,
+      environment: { ...cleanEnvironment, PCC_VERSION: "2.1.285" },
+      executable: offlineClaude,
+      normalizerFactory,
+      shutdownTimeoutMs: 500,
+    }).openSession(r);
+    sessions.push(session);
+    expect(t.options.mcpServersDelivery).toBe("argv");
+  });
+
+  it.each(["2.1.326", "2.1.332"])(
+    "leaves SDK default initialize delivery for external executable %s with user MCP servers",
+    async (version) => {
+      await chmod(offlineClaude, 0o755);
+      const t = transport();
+      const r = request();
+      r.identity.cwd = process.cwd();
+      r.settings.userMcpServers = [userMcpServer];
+      const session = await createSdkDriver({
+        query: t.query,
+        environment: { ...cleanEnvironment, PCC_VERSION: version },
+        executable: offlineClaude,
+        normalizerFactory,
+        shutdownTimeoutMs: 500,
+      }).openSession(r);
+      sessions.push(session);
+      expect(t.options.mcpServersDelivery).toBeUndefined();
+    },
+  );
+
+  it("fails clearly before loading or starting the SDK when executable version cannot be determined", async () => {
+    await chmod(offlineClaude, 0o755);
+    const loadSdk = vi.fn(async () => ({ query: transport().query }));
+    const r = request();
+    r.identity.cwd = process.cwd();
+    r.settings.userMcpServers = [userMcpServer];
+    await expect(
+      createSdkDriver({
+        loadSdk,
+        environment: { ...cleanEnvironment, PCC_VERSION: "not-a-version" },
+        executable: offlineClaude,
+        normalizerFactory,
+        shutdownTimeoutMs: 500,
+      }).openSession(r),
+    ).rejects.toThrow("malformed stable release version");
+    await expect(
+      createSdkDriver({
+        loadSdk,
+        environment: cleanEnvironment,
+        executable: "/offline-missing-claude-executable",
+        normalizerFactory,
+        shutdownTimeoutMs: 500,
+      }).openSession(r),
+    ).rejects.toThrow("version probe failed");
+    expect(loadSdk).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "enforces a hard deadline and kills a SIGTERM-ignoring executable during the version probe",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "pcc-sdk-probe-"));
+      const pidFile = join(dir, "probe.pid");
+      const stub = join(dir, "hang-claude.mjs");
+      await writeFile(
+        stub,
+        `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => {}, 30000);
+`,
+        { mode: 0o755 },
+      );
+      let recordedPid: number | undefined;
+      try {
+        const loadSdk = vi.fn(async () => ({ query: transport().query }));
+        const r = request();
+        r.identity.cwd = dir;
+        r.settings.userMcpServers = [userMcpServer];
+        const startedAt = Date.now();
+        await expect(
+          createSdkDriver({
+            loadSdk,
+            environment: cleanEnvironment,
+            executable: stub,
+            normalizerFactory,
+            shutdownTimeoutMs: 500,
+          }).openSession(r),
+        ).rejects.toThrow("version probe failed");
+        expect(Date.now() - startedAt).toBeLessThan(3000);
+        expect(loadSdk).not.toHaveBeenCalled();
+        const rawPid = await readFile(pidFile, "utf8");
+        expect(rawPid.trim()).toMatch(/^\d+$/);
+        recordedPid = Number(rawPid.trim());
+        await vi.waitFor(() => {
+          expect(() => process.kill(recordedPid!, 0)).toThrow();
+        });
+      } finally {
+        if (recordedPid) {
+          try {
+            process.kill(recordedPid, "SIGKILL");
+          } catch {
+            /* already exited */
+          }
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    4000,
+  );
 });
