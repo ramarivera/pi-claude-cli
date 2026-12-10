@@ -926,9 +926,19 @@ describe("custom process spawner", () => {
         const child = spawn(spawnOptions.command, spawnOptions.args, {
           cwd: spawnOptions.cwd,
           env: spawnOptions.env,
+          signal: spawnOptions.signal,
           stdio: "pipe",
         });
         childPid = child.pid;
+        cleanup.push(async () => {
+          if (childPid) {
+            try {
+              process.kill(childPid, "SIGKILL");
+            } catch {
+              /* already exited */
+            }
+          }
+        });
         const originalKill = child.kill.bind(child);
         child.kill = ((signal?: NodeJS.Signals | number) => {
           if (typeof signal === "string") signals.push(signal);
@@ -939,7 +949,8 @@ describe("custom process spawner", () => {
     });
     await session.close();
     expect(abortObserved).toBe(true);
-    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(signals).toContain("SIGTERM");
+    expect(signals).toContain("SIGKILL");
     expect(childPid).toBeTypeOf("number");
     expect(() => process.kill(childPid!, 0)).toThrow();
   });

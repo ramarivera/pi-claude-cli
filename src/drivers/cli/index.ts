@@ -503,6 +503,15 @@ class CliSession implements ClaudeDriverSession {
       });
       this.exited = new Promise((resolve) => {
         let settled = false;
+        const onError = (error: Error) => {
+          if (
+            error.name !== "AbortError" &&
+            (this.child.pid === undefined ||
+              this.child.exitCode !== null ||
+              this.child.signalCode != null)
+          )
+            finalize(null, null, true);
+        };
         const finalize = (
           code: number | null,
           signal: NodeJS.Signals | null,
@@ -511,6 +520,7 @@ class CliSession implements ClaudeDriverSession {
           if (settled) return;
           settled = true;
           this.exitedResolved = true;
+          this.child.off("error", onError);
           clearTimeout(eofTimer);
           clearTimeout(groupTimer);
           clearTimeout(stdoutGraceTimer);
@@ -545,7 +555,7 @@ class CliSession implements ClaudeDriverSession {
           finalize(code, signal);
         };
         this.child.once("exit", onExit);
-        this.child.once("error", () => finalize(null, null, true));
+        this.child.on("error", onError);
         if (this.child.exitCode !== null || this.child.signalCode != null)
           onExit(this.child.exitCode, this.child.signalCode ?? null);
       });
