@@ -13,15 +13,21 @@ import {
   withSignal,
   type OmpSessionState,
 } from "./lifecycle.js";
-import type { ClaudeRuntime } from "../../contracts/index.js";
+import type { ClaudeRuntime, NativeToolPolicy } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
 import { projectRound } from "./stream.js";
 
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
+  /** Replaces the configured runtime; it then owns any native tool policy. */
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
+  /**
+   * Decides every native Claude tool call before it runs (PreToolUse on both
+   * transports). Without it no hook is registered, exactly as before.
+   */
+  nativeToolPolicy?: NativeToolPolicy;
 }
 export function registerOmpAdapter(
   api: ExtensionAPI,
@@ -35,7 +41,11 @@ export function registerOmpAdapter(
     throw new Error("OMP native extension catalog export is unavailable");
   const configuration = options.configuration ?? readRuntimeConfiguration();
   const lifecycle = new OmpLifecycle(() =>
-    (options.runtimeFactory ?? createConfiguredRuntime)(configuration),
+    options.runtimeFactory
+      ? options.runtimeFactory(configuration)
+      : createConfiguredRuntime(configuration, {
+          nativeToolPolicy: options.nativeToolPolicy,
+        }),
   );
   lifecycle.register(api);
   api.registerProvider("pi-claude-cli", {

@@ -1,4 +1,6 @@
 import type {
+  HookInput,
+  HookJSONOutput,
   McpServerConfig,
   Options,
   SDKUserMessage,
@@ -23,6 +25,7 @@ import { sdkEnvironment } from "./auth.js";
 import { AsyncQueue, withinDeadline } from "./queue.js";
 import { HostMcpBridge, HOST_MCP_NAME } from "./host-mcp.js";
 import { jsonObject } from "./json.js";
+import { preToolUseOutput } from "../native-tool-gate.js";
 import { sdkError } from "./diagnostics.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { hostToolName, hostToolSystemPrompt } from "../host-tool-prompt.js";
@@ -56,7 +59,7 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
       structuredToolResults: true,
       images: true,
       steering: "active-queue",
-      interactions: ["permission", "elicitation"],
+      interactions: ["permission", "elicitation", "tool-use"],
       supportedDialogKinds: [],
       forwardSubagentText: true,
     },
@@ -107,7 +110,7 @@ interface QueuedPrompt {
   reject(error: Error): void;
 }
 interface PendingInteraction {
-  kind: "permission" | "elicitation";
+  kind: "permission" | "elicitation" | "tool-use";
   settle(response: InteractionResponse): void;
   cancel(): void;
 }
@@ -209,6 +212,20 @@ class SdkSession implements ClaudeDriverSession {
       maxBudgetUsd: request.settings.maxBudgetUsd,
       includePartialMessages: true,
       includeHookEvents: true,
+      ...(request.settings.nativeToolGate
+        ? {
+            hooks: {
+              PreToolUse: [
+                {
+                  hooks: [
+                    (input, toolUseId, context) =>
+                      this.nativeToolGate(input, toolUseId, context.signal),
+                  ],
+                },
+              ],
+            },
+          }
+        : {}),
       forwardSubagentText: request.settings.forwardSubagentText,
       settingSources: request.settings.settingSources
         ? [...request.settings.settingSources]
@@ -406,6 +423,44 @@ class SdkSession implements ClaudeDriverSession {
     }
     if (response.kind === "unsupported") pending.cancel();
     else pending.settle(response);
+  }
+
+  /** PreToolUse for a native call: the host decides; host MCP calls pass. */
+  private async nativeToolGate(
+    input: HookInput,
+    toolUseId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<HookJSONOutput> {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const id = toolUseId ?? input.tool_use_id;
+    if (!id) throw new Error("PreToolUse requires an authoritative tool ID");
+    if (
+      this.request.tools.some(
+        (tool) => hostToolName(tool.name) === input.tool_name,
+      )
+    )
+      return preToolUseOutput({ behavior: "allow" });
+    return this.parkInteraction(
+      `pretooluse-${id}`,
+      "tool-use",
+      signal,
+      preToolUseOutput({
+        behavior: "deny",
+        message: "Host tool decision was cancelled",
+      }),
+      (response) => {
+        if (response.kind !== "tool-use")
+          throw new Error("Tool-use response kind mismatch");
+        return preToolUseOutput(response.decision);
+      },
+      {
+        kind: "tool-use",
+        requestId: `pretooluse-${id}`,
+        toolUseId: id,
+        toolName: input.tool_name,
+        input: jsonObject(input.tool_input),
+      },
+    );
   }
 
   private parkInteraction<T>(

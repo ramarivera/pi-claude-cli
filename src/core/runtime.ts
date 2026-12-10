@@ -21,6 +21,7 @@ import {
   type Usage,
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
+import { decideNativeTool } from "./native-tool-policy.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -224,7 +225,7 @@ function message(round: Round, id: string): Message {
   return existing;
 }
 function permission(
-  request: InteractionRequest,
+  request: Exclude<InteractionRequest, { kind: "tool-use" }>,
   round: HostRoundRequest,
 ): InteractionResponse {
   if (request.kind === "permission") {
@@ -937,11 +938,16 @@ export function createClaudeRuntime(
         }
         return;
       }
+      const round = session.active?.request ?? session.request;
       track(
         session,
-        session.driver.answerInteraction(
-          permission(event.request, session.active?.request ?? session.request),
-        ),
+        event.request.kind === "tool-use"
+          ? decideNativeTool(
+              event.request,
+              round,
+              options.nativeToolPolicy,
+            ).then((response) => session.driver.answerInteraction(response))
+          : session.driver.answerInteraction(permission(event.request, round)),
       );
     }
     if (
@@ -1301,7 +1307,9 @@ export function createClaudeRuntime(
       model: request.model,
       systemPrompt: request.systemPrompt,
       tools: request.tools,
-      settings: request.settings,
+      settings: options.nativeToolPolicy
+        ? { ...request.settings, nativeToolGate: true }
+        : request.settings,
       auth: request.auth,
     });
     const session: Session = {

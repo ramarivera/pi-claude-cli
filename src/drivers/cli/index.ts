@@ -24,6 +24,7 @@ import type {
 } from "../../contracts/index.js";
 import { EventQueue, JsonLines } from "./framing.js";
 import { ControlChannel } from "./controls.js";
+import { NATIVE_TOOL_GATE_CALLBACK } from "../native-tool-gate.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { HOST_MCP_NAME, hostToolSystemPrompt } from "../host-tool-prompt.js";
 
@@ -139,7 +140,7 @@ export function createCliDriver(
       structuredToolResults: true,
       images: true,
       steering: "active-queue",
-      interactions: ["permission", "elicitation"],
+      interactions: ["permission", "elicitation", "tool-use"],
       supportedDialogKinds: [],
       forwardSubagentText: true,
     },
@@ -577,7 +578,11 @@ class CliSession implements ClaudeDriverSession {
     const initialized = await this.controls.request(
       {
         subtype: "initialize",
-        hooks: {},
+        hooks: this.request.settings.nativeToolGate
+          ? {
+              PreToolUse: [{ hookCallbackIds: [NATIVE_TOOL_GATE_CALLBACK] }],
+            }
+          : {},
         supportedDialogKinds: [],
         forwardSubagentText: this.request.settings.forwardSubagentText ?? false,
       },
