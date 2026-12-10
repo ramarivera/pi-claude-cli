@@ -13,6 +13,7 @@ export type JsonValue =
 export type JsonObject = { [key: string]: JsonValue };
 export type DriverKind = "cli" | "sdk";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type SystemPromptMode = "replace" | "append-preset";
 
 export interface TextContent {
   type: "text";
@@ -158,6 +159,8 @@ export interface RuntimeSettings {
   userMcpServers: readonly UserMcpServer[];
   forwardSubagentText?: boolean;
   settingSources?: readonly ("user" | "project" | "local")[];
+  /** "replace" (default) replaces Claude's system prompt; "append-preset" appends to the claude_code preset. */
+  systemPromptMode?: SystemPromptMode;
 }
 
 export interface ActiveSteeringClaim {

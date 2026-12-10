@@ -13,8 +13,13 @@ if (args.includes("--version")) {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } =
     await import("@modelcontextprotocol/sdk/client/stdio.js");
-  const flag = (name) => args[args.indexOf(name) + 1];
+  const flag = (name) => {
+    const index = args.indexOf(name);
+    return index >= 0 ? args[index + 1] : undefined;
+  };
   const config = JSON.parse(await readFile(flag("--mcp-config"), "utf8"));
+  const systemPromptFile = flag("--system-prompt-file");
+  const appendSystemPromptFile = flag("--append-system-prompt-file");
   if (process.env.PCC_RECEIPT)
     await writeFile(
       process.env.PCC_RECEIPT,
@@ -22,7 +27,12 @@ if (args.includes("--version")) {
         pid: process.pid,
         cwd: process.cwd(),
         args,
-        systemPrompt: await readFile(flag("--system-prompt-file"), "utf8"),
+        systemPrompt: systemPromptFile
+          ? await readFile(systemPromptFile, "utf8")
+          : undefined,
+        appendSystemPrompt: appendSystemPromptFile
+          ? await readFile(appendSystemPromptFile, "utf8")
+          : undefined,
         config,
         envKeys: Object.keys(process.env).sort(),
         environment: {

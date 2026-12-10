@@ -927,6 +927,51 @@ describe("custom process spawner", () => {
   });
 });
 
+describe("SDK system prompt preset append mode", () => {
+  it("appends to the claude_code preset when systemPromptMode is append-preset and keeps replace default", async () => {
+    const appendTransport = transport();
+    const appendReq = request();
+    appendReq.systemPrompt = "Host-specific instructions";
+    appendReq.settings.systemPromptMode = "append-preset";
+    const appendSession = await createSdkDriver({
+      query: appendTransport.query,
+      environment: cleanEnvironment,
+      normalizerFactory,
+    }).openSession(appendReq);
+    sessions.push(appendSession);
+    expect(appendTransport.options.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: expect.stringContaining("Host-specific instructions"),
+    });
+
+    const bareTransport = transport();
+    const bareReq = request();
+    bareReq.systemPrompt = "";
+    bareReq.tools = [];
+    bareReq.settings.systemPromptMode = "append-preset";
+    const bareSession = await createSdkDriver({
+      query: bareTransport.query,
+      environment: cleanEnvironment,
+      normalizerFactory,
+    }).openSession(bareReq);
+    sessions.push(bareSession);
+    expect(bareTransport.options.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+    });
+
+    const defaultTransport = transport();
+    const defaultSession = await createSdkDriver({
+      query: defaultTransport.query,
+      environment: cleanEnvironment,
+      normalizerFactory,
+    }).openSession(request());
+    sessions.push(defaultSession);
+    expect(typeof defaultTransport.options.systemPrompt).toBe("string");
+  });
+});
+
 describe("SDK environment allowlist (inheritEnvironment)", () => {
   it("excludes process.env when inheritEnvironment is false and preserves default inheritance otherwise", async () => {
     const priorMarker = process.env.PCC_INHERITED_HOST_MARKER;
