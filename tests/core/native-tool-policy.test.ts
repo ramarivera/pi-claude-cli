@@ -151,6 +151,12 @@ async function run(
 }
 
 describe("host native tool policy", () => {
+  it("ignores a gate flag a host sets without a policy", async () => {
+    const { driver, finish } = await run(undefined, { nativeToolGate: true });
+    expect(driver.opened[0]?.settings).not.toHaveProperty("nativeToolGate");
+    await finish();
+  });
+
   it("turns the driver gate on only when the host supplies a policy", async () => {
     const without = await run();
     expect(without.driver.opened[0]?.settings.nativeToolGate).toBeUndefined();
