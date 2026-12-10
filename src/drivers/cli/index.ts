@@ -408,17 +408,20 @@ class CliSession implements ClaudeDriverSession {
       mcpServers[server.name] = JSON.parse(
         JSON.stringify(server.config),
       ) as JsonObject;
-    await Promise.all([
+    const promptText = hostToolSystemPrompt(this.request);
+    const appendPreset =
+      this.request.settings.systemPromptMode === "append-preset";
+    const writes: Promise<void>[] = [
       writeFile(
         toolFile,
         JSON.stringify({ name: HOST_SERVER, socket: socketPath, tools }),
         { mode: 0o600 },
       ),
-      writeFile(promptFile, hostToolSystemPrompt(this.request), {
-        mode: 0o600,
-      }),
       writeFile(mcpFile, JSON.stringify({ mcpServers }), { mode: 0o600 }),
-    ]);
+    ];
+    if (!appendPreset || promptText.length > 0)
+      writes.push(writeFile(promptFile, promptText, { mode: 0o600 }));
+    await Promise.all(writes);
     const args = [
       "-p",
       "--input-format",
@@ -429,8 +432,11 @@ class CliSession implements ClaudeDriverSession {
       "--include-partial-messages",
       "--permission-prompt-tool",
       "stdio",
-      "--system-prompt-file",
-      promptFile,
+      ...(appendPreset
+        ? promptText.length > 0
+          ? ["--append-system-prompt-file", promptFile]
+          : []
+        : ["--system-prompt-file", promptFile]),
       "--model",
       this.request.model,
       "--tools",
