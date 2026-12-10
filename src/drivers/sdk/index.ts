@@ -70,7 +70,11 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
           request.settings.maxOutputTokens <= 0)
       )
         throw new Error("maxOutputTokens must be a positive integer");
-      const env = sdkEnvironment(request.auth, options.environment);
+      const env = sdkEnvironment(
+        request.auth,
+        options.environment,
+        options.inheritEnvironment,
+      );
       if (request.settings.effort !== undefined)
         env.CLAUDE_CODE_EFFORT_LEVEL = request.settings.effort;
       env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(
@@ -197,11 +201,25 @@ class SdkSession implements ClaudeDriverSession {
               headers: config.headers ? { ...config.headers } : undefined,
             };
     }
+    const promptText = hostToolSystemPrompt(request);
     const sdkOptions: Options = {
       cwd: request.identity.cwd,
       model: request.model,
-      systemPrompt: hostToolSystemPrompt(request),
+      systemPrompt:
+        request.settings.systemPromptMode === "append-preset"
+          ? {
+              type: "preset",
+              preset: "claude_code",
+              ...(promptText ? { append: promptText } : {}),
+            }
+          : promptText,
       pathToClaudeCodeExecutable: options.executable,
+      ...(options.spawnProcess
+        ? {
+            spawnClaudeCodeProcess: (spawnOptions) =>
+              options.spawnProcess!(spawnOptions),
+          }
+        : {}),
       env: {
         ...this.env,
         MCP_TOOL_TIMEOUT: String(request.settings.toolResultTimeoutMs),
