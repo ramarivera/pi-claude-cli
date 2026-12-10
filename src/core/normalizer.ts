@@ -389,10 +389,13 @@ export function createClaudeEventNormalizer(
             name: name.slice(prefix.length),
             arguments: input,
           };
+        // Names in the host MCP namespace stay host calls even when inactive
+        // or used by a subagent: never projected or reported as native.
         if (
           options.nativeToolCalls === "host" &&
           !a.parentToolUseId &&
-          !a.agentId
+          !a.agentId &&
+          !name.startsWith(prefix)
         ) {
           if (complete && !nativeCalls.has(id)) {
             nativeCalls.add(id);
@@ -410,7 +413,7 @@ export function createClaudeEventNormalizer(
             arguments: input,
           };
         }
-        if (complete && !nativeCalls.has(id)) {
+        if (complete && !nativeCalls.has(id) && !name.startsWith(prefix)) {
           nativeCalls.add(id);
           events.push({
             type: "native_tool_use",

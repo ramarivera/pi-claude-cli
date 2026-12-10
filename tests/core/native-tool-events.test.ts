@@ -189,3 +189,37 @@ describe("native tool call events", () => {
     ).toMatchObject([{ type: "native_tool_use", owner: "subagent" }]);
   });
 });
+
+describe("host MCP namespace", () => {
+  it("never reports mcp__host__ names as native, even inactive or from a subagent", () => {
+    const n = createClaudeEventNormalizer({
+      tools: [],
+      hostMcpServerName: "host",
+      requestedModel: "model",
+    });
+    for (const parent of [null, "parent"])
+      expect(
+        n
+          .normalize({
+            type: "assistant",
+            session_id: "s",
+            parent_tool_use_id: parent,
+            uuid: `snap-${parent}`,
+            message: {
+              id: `m-${parent}`,
+              model: "model",
+              content: [
+                {
+                  type: "tool_use",
+                  id: `h-${parent}`,
+                  name: "mcp__host__inactive",
+                  input: {},
+                },
+              ],
+              stop_reason: "tool_use",
+            },
+          })
+          .filter((event) => event.type === "native_tool_use"),
+      ).toEqual([]);
+  });
+});

@@ -141,5 +141,11 @@ describe("native result waiters", () => {
     const aborted = waiters.wait("t4", controller.signal);
     controller.abort();
     await expect(aborted).rejects.toThrow("aborted");
+    waiters.resolve("t4", result("t4"));
+    expect(waiters.isProjected("t4")).toBe(false);
+    waiters.expect("t4");
+    const next = waiters.wait("t4");
+    waiters.resolve("t4", result("t4-new"));
+    expect(await next).toEqual(result("t4-new"));
   });
 });

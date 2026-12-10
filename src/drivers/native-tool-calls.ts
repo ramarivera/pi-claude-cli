@@ -147,7 +147,10 @@ export class NativeResultWaiters {
     }
     return new Promise((resolve, reject) => {
       const abort = () => {
+        // The host stopped waiting: a late result for this call is dropped.
         this.waiters.delete(id);
+        this.projected.delete(id);
+        this.results.delete(id);
         reject(new Error("Native tool result wait was aborted"));
       };
       if (signal?.aborted) return abort();
