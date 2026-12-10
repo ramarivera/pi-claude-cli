@@ -871,3 +871,130 @@ it("admits active queued input on the retained turn after a native result and pr
     attribution: { turnId: "retained" },
   });
 });
+
+describe("CLI system prompt preset append mode", () => {
+  it("uses --append-system-prompt-file when systemPromptMode is append-preset and keeps --system-prompt-file default", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pcc-prompt-append-"));
+    try {
+      await chmod(fixture, 0o755);
+      const appendReceiptPath = join(dir, "append.json");
+      const appendReq = request();
+      appendReq.systemPrompt = "Host-specific appended prompt";
+      appendReq.settings.systemPromptMode = "append-preset";
+      const appendSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        environment: { PCC_RECEIPT: appendReceiptPath },
+      }).openSession(appendReq);
+      cleanup.push(() => appendSession.close());
+      const appendReceipt = JSON.parse(
+        await readFile(appendReceiptPath, "utf8"),
+      ) as {
+        args: string[];
+        systemPrompt?: string;
+        appendSystemPrompt?: string;
+      };
+      expect(appendReceipt.args).toContain("--append-system-prompt-file");
+      expect(appendReceipt.args).not.toContain("--system-prompt-file");
+      expect(appendReceipt.appendSystemPrompt).toContain(
+        "Host-specific appended prompt",
+      );
+      expect(appendReceipt.systemPrompt).toBeUndefined();
+
+      const bareReceiptPath = join(dir, "bare.json");
+      const bareReq = request();
+      bareReq.systemPrompt = "";
+      bareReq.tools = [];
+      bareReq.settings.systemPromptMode = "append-preset";
+      const bareSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        environment: { PCC_RECEIPT: bareReceiptPath },
+      }).openSession(bareReq);
+      cleanup.push(() => bareSession.close());
+      const bareReceipt = JSON.parse(
+        await readFile(bareReceiptPath, "utf8"),
+      ) as { args: string[] };
+      expect(bareReceipt.args).not.toContain("--system-prompt-file");
+      expect(bareReceipt.args).not.toContain("--append-system-prompt-file");
+
+      const defaultReceiptPath = join(dir, "default.json");
+      const defaultSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        environment: { PCC_RECEIPT: defaultReceiptPath },
+      }).openSession(request());
+      cleanup.push(() => defaultSession.close());
+      const defaultReceipt = JSON.parse(
+        await readFile(defaultReceiptPath, "utf8"),
+      ) as { args: string[]; systemPrompt?: string };
+      expect(defaultReceipt.args).toContain("--system-prompt-file");
+      expect(defaultReceipt.args).not.toContain("--append-system-prompt-file");
+      expect(defaultReceipt.systemPrompt).toContain(
+        "Use the exact supplied system prompt",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("CLI environment allowlist (inheritEnvironment)", () => {
+  it("excludes parent process.env when inheritEnvironment is false and preserves default inheritance otherwise", async () => {
+    const priorMarker = process.env.PCC_INHERITED_HOST_MARKER;
+    const priorToken = process.env.ANTHROPIC_AUTH_TOKEN;
+    process.env.PCC_INHERITED_HOST_MARKER = "parent-secret-marker";
+    process.env.ANTHROPIC_AUTH_TOKEN = "parent-auth-token";
+    const dir = await mkdtemp(join(tmpdir(), "pcc-env-allow-"));
+    try {
+      await chmod(fixture, 0o755);
+      const isolatedReceipt = join(dir, "isolated.json");
+      const isolatedSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        inheritEnvironment: false,
+        environment: {
+          PATH: process.env.PATH,
+          PCC_RECEIPT: isolatedReceipt,
+          ALLOWED_HOST_VAR: "ok",
+          OMITTED_VAR: undefined,
+        },
+      }).openSession(request());
+      cleanup.push(() => isolatedSession.close());
+      const isolated = JSON.parse(await readFile(isolatedReceipt, "utf8")) as {
+        envKeys: string[];
+      };
+      expect(isolated.envKeys).toContain("ALLOWED_HOST_VAR");
+      expect(isolated.envKeys).not.toContain("PCC_INHERITED_HOST_MARKER");
+      expect(isolated.envKeys).not.toContain("ANTHROPIC_AUTH_TOKEN");
+      expect(isolated.envKeys).not.toContain("OMITTED_VAR");
+
+      const inheritedReceipt = join(dir, "inherited.json");
+      const inheritedSession = await createCliDriver({
+        executable: fixture,
+        normalizerFactory: normalizer,
+        shutdownTimeoutMs: 500,
+        environment: {
+          PCC_RECEIPT: inheritedReceipt,
+          ANTHROPIC_AUTH_TOKEN: undefined,
+        },
+      }).openSession(request());
+      cleanup.push(() => inheritedSession.close());
+      const inherited = JSON.parse(
+        await readFile(inheritedReceipt, "utf8"),
+      ) as { envKeys: string[] };
+      expect(inherited.envKeys).toContain("PCC_INHERITED_HOST_MARKER");
+    } finally {
+      if (priorMarker === undefined)
+        delete process.env.PCC_INHERITED_HOST_MARKER;
+      else process.env.PCC_INHERITED_HOST_MARKER = priorMarker;
+      if (priorToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+      else process.env.ANTHROPIC_AUTH_TOKEN = priorToken;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
