@@ -198,10 +198,18 @@ class SdkSession implements ClaudeDriverSession {
               headers: config.headers ? { ...config.headers } : undefined,
             };
     }
+    const promptText = hostToolSystemPrompt(request);
     const sdkOptions: Options = {
       cwd: request.identity.cwd,
       model: request.model,
-      systemPrompt: hostToolSystemPrompt(request),
+      systemPrompt:
+        request.settings.systemPromptMode === "append-preset"
+          ? {
+              type: "preset",
+              preset: "claude_code",
+              ...(promptText ? { append: promptText } : {}),
+            }
+          : promptText,
       pathToClaudeCodeExecutable: options.executable,
       env: {
         ...this.env,
