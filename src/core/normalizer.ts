@@ -388,7 +388,9 @@ export function createClaudeEventNormalizer(
             name: name.slice(prefix.length),
             arguments: input,
           };
-        if (complete && !nativeCalls.has(id)) {
+        // Names in the host MCP namespace stay host calls even when inactive
+        // or used by a subagent, so they're never reported as native.
+        if (complete && !nativeCalls.has(id) && !name.startsWith(prefix)) {
           nativeCalls.add(id);
           events.push({
             type: "native_tool_use",

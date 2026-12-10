@@ -413,11 +413,10 @@ export type DriverEventPayload =
     }
   | {
       /**
-       * A complete `tool_use` block that isn't an active host tool call (those
-       * arrive as `tool_call` content and `host_tool_request`), from the
-       * assistant message that carries it. The host doesn't run it. This
-       * includes subagent calls, which transports receive only with subagent
-       * text forwarding on, and inactive `mcp__host__*` names.
+       * A complete `tool_use` block outside the host MCP namespace (Claude's
+       * own tools and user MCP tools), from the assistant message that
+       * carries it. The host doesn't run it. Subagent calls are included;
+       * transports receive them only with subagent text forwarding on.
        */
       type: "native_tool_use";
       call: HostToolCall;
