@@ -2,12 +2,17 @@
 
 ### Requirement: Host-supplied credentials per round
 
-The OMP adapter SHALL accept an optional auth provider. When present, the adapter SHALL call it once per provider round with the host session id, working directory and model, validate the result before any driver sees it, and use it as the round's credentials. Without a provider, the adapter SHALL keep using the configuration's environment credentials unchanged.
+The OMP adapter SHALL accept an optional auth provider. When present, the adapter SHALL call it when a host session's Claude session starts and again after every reset, with the host session id, working directory and model, validate the result before any driver sees it, and use it for every round of that session. The lookup SHALL count against the host's first-event timeout. Without a provider, the adapter SHALL keep using the configuration's environment credentials unchanged.
 
-#### Scenario: Credentials supplied when a round runs
+#### Scenario: Credentials supplied at run time
 
-- **WHEN** a host registers the adapter with an auth provider and runs two rounds
-- **THEN** the provider is called for each round and each round carries the credentials it returned
+- **WHEN** a host registers the adapter with an auth provider, a first round fails and two more rounds follow
+- **THEN** the provider is called for the first session and again after the reset, and the last two rounds share the second credential
+
+#### Scenario: Lookup never settles
+
+- **WHEN** the provider never returns and the host's first-event timeout expires
+- **THEN** the round fails with the timeout and no runtime round starts
 
 #### Scenario: No environment credentials needed
 

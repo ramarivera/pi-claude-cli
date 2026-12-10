@@ -16,6 +16,7 @@ import {
 import type {
   AuthConfig,
   AuthProvider,
+  AuthRequestContext,
   ClaudeRuntime,
 } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
@@ -27,8 +28,9 @@ export interface OmpAdapterOptions {
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
   /**
-   * Supplies credentials for each round. Without it the adapter keeps using
-   * the configuration's environment credentials, exactly as before.
+   * Supplies credentials when a session starts and after each reset. Without
+   * it the adapter keeps using the configuration's environment credentials,
+   * exactly as before.
    */
   auth?: AuthProvider;
 }
@@ -54,6 +56,29 @@ export function validateHostAuth(value: unknown): AuthConfig {
     throw new Error("Host api-key auth base URL must be HTTP or HTTPS");
   return { mode: "api-key", apiKey: auth.apiKey, baseUrl: auth.baseUrl };
 }
+/**
+ * Asks the host for credentials when a Claude session generation starts and
+ * keeps them for that generation: a resident Claude process can't change its
+ * credentials, so a mid-session change would force a rebuild and lose work
+ * such as an accepted steering message. After any reset (including a failed
+ * round) the next round asks again.
+ */
+async function resolveHostAuth(
+  provider: AuthProvider,
+  state: OmpSessionState,
+  signal: AbortSignal,
+  context: AuthRequestContext,
+): Promise<AuthConfig> {
+  if (state.hostAuth?.generation === state.generation)
+    return state.hostAuth.value;
+  const generation = state.generation;
+  const value = validateHostAuth(
+    await withSignal(Promise.resolve(provider(context)), signal),
+  );
+  if (state.generation === generation) state.hostAuth = { generation, value };
+  return value;
+}
+
 export function registerOmpAdapter(
   api: ExtensionAPI,
   options: OmpAdapterOptions = {},
@@ -69,6 +94,11 @@ export function registerOmpAdapter(
     readRuntimeConfiguration(process.env, {
       auth: options.auth ? "host" : "environment",
     });
+  const hostAuth = (
+    state: OmpSessionState,
+    signal: AbortSignal,
+    context: AuthRequestContext,
+  ) => resolveHostAuth(options.auth!, state, signal, context);
   const lifecycle = new OmpLifecycle(() =>
     (options.runtimeFactory ?? createConfiguredRuntime)(configuration),
   );
@@ -115,19 +145,20 @@ export function registerOmpAdapter(
           const signal = lifecycle.bindAbort(state, streamOptions.signal);
           if (signal.aborted)
             throw new Error("OMP provider round was aborted before it started");
+          const active = state;
+          watchdog = nativeWatchdog(state.context, streamOptions, (error) => {
+            timeoutError = error;
+            active.controller?.abort(error);
+            void lifecycle.invalidate(active, "reset").catch(() => {
+              /* Cleanup is retained in active.cleanup. */
+            });
+          });
           const auth = options.auth
-            ? validateHostAuth(
-                await withSignal(
-                  Promise.resolve(
-                    options.auth({
-                      sessionId: state.identity.sessionId,
-                      cwd: streamOptions.cwd ?? state.cwd,
-                      model: model.id,
-                    }),
-                  ),
-                  signal,
-                ),
-              )
+            ? await hostAuth(state, signal, {
+                sessionId: state.hostSessionId,
+                cwd: streamOptions.cwd ?? state.cwd,
+                model: model.id,
+              })
             : configuration.auth;
           const request = toRequest(
             model,
@@ -137,14 +168,6 @@ export function registerOmpAdapter(
             { ...state.identity },
             state.cwd,
           );
-          const active = state;
-          watchdog = nativeWatchdog(state.context, streamOptions, (error) => {
-            timeoutError = error;
-            active.controller?.abort(error);
-            void lifecycle.invalidate(active, "reset").catch(() => {
-              /* Cleanup is retained in active.cleanup. */
-            });
-          });
           const replacement = await withSignal(
             Promise.resolve(
               streamOptions.onPayload?.(

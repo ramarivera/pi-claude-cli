@@ -109,7 +109,7 @@ registerOmpAdapter(api, {
 });
 ```
 
-The provider is called once per round and may be async. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
+The provider may be async. It is called when a Claude session starts for a host session, and again after any reset (a failed or aborted round, compaction, a tree change). Rounds inside one session reuse that session's credentials, because a running Claude process can't switch them; changing them mid-session would rebuild the session and lose work such as an accepted steering message. A credential lookup counts against OMP's first-event timeout. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
 
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 

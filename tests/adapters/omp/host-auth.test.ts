@@ -45,7 +45,10 @@ const model = {
   reasoning: false,
 } as Model;
 
-function host(options: Parameters<typeof registerOmpAdapter>[1]) {
+function host(
+  options: Parameters<typeof registerOmpAdapter>[1],
+  reasons: ("stop" | "error")[] = [],
+) {
   let provider: ProviderConfig | undefined;
   const on = vi.fn();
   const api = {
@@ -61,7 +64,7 @@ function host(options: Parameters<typeof registerOmpAdapter>[1]) {
       yield {
         type: "round_end",
         roundId: request.roundId,
-        reason: "stop",
+        reason: reasons[requests.length - 1] ?? "stop",
         content: [{ type: "text", text: "done" }],
         pendingToolCallIds: [],
       };
@@ -82,13 +85,15 @@ function host(options: Parameters<typeof registerOmpAdapter>[1]) {
     agent: { kind: "main", id: "Main", name: "main", depth: 0 },
     sessionManager: { getSessionId: () => "host-session" },
     ui: { setStatus: vi.fn() },
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimer: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
   } as unknown as ExtensionContext);
-  const round = async () => {
+  const round = async (extra: Record<string, unknown> = {}) => {
     if (!provider?.streamSimple) throw new Error("Provider missing");
     const stream = provider.streamSimple(
       model,
       { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-      { cwd: "/host-cwd", sessionId: "host-session" },
+      { cwd: "/host-cwd", sessionId: "host-session", ...extra },
     );
     return stream.result();
   };
@@ -96,7 +101,7 @@ function host(options: Parameters<typeof registerOmpAdapter>[1]) {
 }
 
 describe("host-supplied credentials", () => {
-  it("asks the host for credentials on every round", async () => {
+  it("asks the host when a session starts and again after a reset, never mid-session", async () => {
     const contexts: AuthRequestContext[] = [];
     let key = 0;
     const auth = vi.fn((context: AuthRequestContext) => {
@@ -104,14 +109,16 @@ describe("host-supplied credentials", () => {
       key++;
       return {
         mode: "api-key" as const,
-        apiKey: `round-key-${key}`,
+        apiKey: `session-key-${key}`,
         baseUrl: "http://127.0.0.1:9/relay",
       };
     });
-    const { requests, round } = host({
-      auth,
-      configuration: readRuntimeConfiguration({}, { auth: "host" }),
-    });
+    // Round 1 fails, which resets the session; rounds 2 and 3 share one session.
+    const { requests, round } = host(
+      { auth, configuration: readRuntimeConfiguration({}, { auth: "host" }) },
+      ["error", "stop", "stop"],
+    );
+    await round();
     await round();
     await round();
     expect(auth).toHaveBeenCalledTimes(2);
@@ -123,15 +130,31 @@ describe("host-supplied credentials", () => {
     expect(requests.map((request) => request.auth)).toEqual([
       {
         mode: "api-key",
-        apiKey: "round-key-1",
+        apiKey: "session-key-1",
         baseUrl: "http://127.0.0.1:9/relay",
       },
       {
         mode: "api-key",
-        apiKey: "round-key-2",
+        apiKey: "session-key-2",
+        baseUrl: "http://127.0.0.1:9/relay",
+      },
+      {
+        mode: "api-key",
+        apiKey: "session-key-2",
         baseUrl: "http://127.0.0.1:9/relay",
       },
     ]);
+  });
+
+  it("times out a credential lookup that never settles, before any runtime round", async () => {
+    const { requests, round } = host({
+      auth: () => new Promise<never>(() => {}),
+      configuration: readRuntimeConfiguration({}, { auth: "host" }),
+    });
+    const message = await round({ streamFirstEventTimeoutMs: 5 });
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toContain("first event timeout");
+    expect(requests).toEqual([]);
   });
 
   it("does not need environment credentials when the host supplies them", () => {

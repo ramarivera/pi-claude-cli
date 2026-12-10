@@ -135,8 +135,10 @@ export interface AuthRequestContext {
 }
 
 /**
- * Supplies credentials when a round runs, instead of reading them from the
- * environment when the extension loads. Called once per provider round.
+ * Supplies credentials at run time instead of reading them from the
+ * environment when the extension loads. Called when a host session's Claude
+ * session starts and again after it is reset; rounds inside one session reuse
+ * its credentials.
  */
 export type AuthProvider = (
   context: AuthRequestContext,
