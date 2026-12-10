@@ -15,13 +15,20 @@ import {
 } from "./lifecycle.js";
 import type { ClaudeRuntime } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
-import { projectRound } from "./stream.js";
+import { projectRound, type OmpRoundUsage } from "./stream.js";
+
+export type {
+  OmpAssistantMessageWithUsage,
+  OmpClaudeUsageDetails,
+  OmpRoundUsage,
+} from "./stream.js";
 
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
+  onRoundUsage?: (report: OmpRoundUsage) => void;
 }
 export function registerOmpAdapter(
   api: ExtensionAPI,
@@ -153,6 +160,7 @@ export function registerOmpAdapter(
               activity: () => watchdog?.touch(),
               failure: () => timeoutError,
               observe: (event) => lifecycle.observe(api, activeState, event),
+              onRoundUsage: options.onRoundUsage,
               terminal: async (reason) => {
                 watchdog?.stop();
                 if (activeState.roundOwner === roundOwner)

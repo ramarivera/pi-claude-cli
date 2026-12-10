@@ -705,4 +705,199 @@ describe("native OMP stream projection", () => {
       ),
     ).toEqual(["resident-id", "resident-id"]);
   });
+
+  it("reports per-call usage, unchanged modelUsage, and unknown-cost status via onRoundUsage including on abort", async () => {
+    const onRoundUsage = vi.fn();
+    const modelUsage = {
+      "claude-sonnet-4-6": { inputTokens: 120, outputTokens: 9 },
+    };
+    const callUsage = [
+      {
+        messageId: "m1",
+        model: "claude-sonnet-4-6",
+        usage: {
+          inputTokens: 120,
+          outputTokens: 9,
+          cacheReadTokens: 10,
+          cacheWriteTokens: 5,
+          cacheCreationEphemeral5mInputTokens: 3,
+          cacheCreationEphemeral1hInputTokens: 2,
+        },
+      },
+    ];
+    const result = await collect(
+      projectRound(
+        model,
+        request,
+        {},
+        runtime([
+          {
+            type: "round_end",
+            roundId: "round-abort",
+            reason: "aborted",
+            content: [],
+            pendingToolCallIds: [],
+            model: "claude-sonnet-4-6",
+            usage: {
+              inputTokens: 120,
+              outputTokens: 9,
+              cacheReadTokens: 10,
+              cacheWriteTokens: 5,
+              modelUsage,
+            },
+            callUsage,
+            error: { code: "aborted", message: "Interrupted" },
+          },
+        ]),
+        { driver: "sdk", onRoundUsage },
+      ),
+    );
+    expect(result.message.stopReason).toBe("aborted");
+    expect(result.message.usage.input).toBe(120);
+    expect(result.message.usage.output).toBe(9);
+    expect(result.message.usage.cost.total).toBe(0);
+    expect(
+      (
+        result.message as import("../../../src/adapters/omp/stream.js").OmpAssistantMessageWithUsage
+      ).claudeUsage,
+    ).toEqual({
+      calls: callUsage,
+      modelUsage,
+    });
+    expect(
+      "costUsd" in
+        ((
+          result.message as import("../../../src/adapters/omp/stream.js").OmpAssistantMessageWithUsage
+        ).claudeUsage ?? {}),
+    ).toBe(false);
+    expect(onRoundUsage).toHaveBeenCalledOnce();
+    expect(onRoundUsage).toHaveBeenCalledWith({
+      roundId: "round-abort",
+      reason: "aborted",
+      model: "claude-sonnet-4-6",
+      usage: {
+        inputTokens: 120,
+        outputTokens: 9,
+        cacheReadTokens: 10,
+        cacheWriteTokens: 5,
+        modelUsage,
+      },
+      callUsage,
+      costKnown: false,
+    });
+  });
+
+  it("reports costKnown false via onRoundUsage when a round throws before round_end", async () => {
+    const onRoundUsage = vi.fn();
+    const broken: ClaudeRuntime = {
+      streamRound() {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => Promise.reject(new Error("stream exploded")),
+            };
+          },
+        };
+      },
+      invalidate: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      closeAll: vi.fn(async () => {}),
+    };
+    const result = await collect(
+      projectRound(model, request, {}, broken, { driver: "sdk", onRoundUsage }),
+    );
+    expect(result.message.stopReason).toBe("error");
+    expect(onRoundUsage).toHaveBeenCalledWith({
+      roundId: request.roundId,
+      reason: "error",
+      model: model.id,
+      costKnown: false,
+    });
+  });
+
+  it("updates partial usage and claudeUsage incrementally before round_end so early abort keeps observed call counts", async () => {
+    const result = await collect(
+      projectRound(
+        model,
+        request,
+        {},
+        runtime([
+          driver({
+            type: "message_start",
+            messageId: "m1",
+            model: "claude-sonnet-4-6",
+            usage: {
+              inputTokens: 55,
+              outputTokens: 1,
+              cacheReadTokens: 8,
+              cacheWriteTokens: 12,
+              cacheCreationEphemeral5mInputTokens: 7,
+              cacheCreationEphemeral1hInputTokens: 5,
+            },
+          }),
+          driver({
+            type: "content_start",
+            messageId: "m1",
+            index: 0,
+            content: { type: "text", text: "" },
+          }),
+          driver({
+            type: "content_delta",
+            messageId: "m1",
+            index: 0,
+            delta: { kind: "text", text: "partial" },
+          }),
+          driver({
+            type: "message_end",
+            messageId: "m1",
+            usage: {
+              inputTokens: 55,
+              outputTokens: 9,
+              cacheReadTokens: 8,
+              cacheWriteTokens: 12,
+              cacheCreationEphemeral5mInputTokens: 7,
+              cacheCreationEphemeral1hInputTokens: 5,
+            },
+          }),
+          {
+            type: "round_end",
+            roundId: "round-inc",
+            reason: "stop",
+            content: [{ type: "text", text: "partial" }],
+            pendingToolCallIds: [],
+            model: "claude-sonnet-4-6",
+            usage: {
+              inputTokens: 55,
+              outputTokens: 9,
+              cacheReadTokens: 8,
+              cacheWriteTokens: 12,
+            },
+          },
+        ]),
+        { driver: "sdk" },
+      ),
+    );
+    const delta = result.events.find((e) => e.type === "text_delta");
+    expect(delta && "partial" in delta ? delta.partial.usage.input : 0).toBe(
+      55,
+    );
+    const partialWithUsage =
+      delta && "partial" in delta
+        ? (delta.partial as import("../../../src/adapters/omp/stream.js").OmpAssistantMessageWithUsage)
+        : undefined;
+    expect(partialWithUsage?.claudeUsage?.calls).toEqual([
+      {
+        messageId: "m1",
+        model: "claude-sonnet-4-6",
+        usage: {
+          inputTokens: 55,
+          outputTokens: 1,
+          cacheReadTokens: 8,
+          cacheWriteTokens: 12,
+          cacheCreationEphemeral5mInputTokens: 7,
+          cacheCreationEphemeral1hInputTokens: 5,
+        },
+      },
+    ]);
+  });
 });

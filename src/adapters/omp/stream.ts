@@ -8,11 +8,32 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import type {
   AssistantContent,
+  CallUsage,
   ClaudeDriverEvent,
   ClaudeRuntime,
   HostRoundRequest,
+  JsonObject,
   Usage,
 } from "../../contracts/index.js";
+
+export interface OmpClaudeUsageDetails {
+  calls?: readonly CallUsage[];
+  modelUsage?: JsonObject;
+  costUsd?: number;
+}
+
+export type OmpAssistantMessageWithUsage = AssistantMessage & {
+  claudeUsage?: OmpClaudeUsageDetails;
+};
+
+export interface OmpRoundUsage {
+  roundId: string;
+  reason: AssistantMessage["stopReason"];
+  model: string;
+  usage?: Usage;
+  callUsage?: readonly CallUsage[];
+  costKnown: boolean;
+}
 
 export interface StreamObservation {
   driver: "cli" | "sdk";
@@ -21,6 +42,7 @@ export interface StreamObservation {
   activity?(): void;
   failure?(): Error | undefined;
   observe?(event: ClaudeDriverEvent): void;
+  onRoundUsage?(report: OmpRoundUsage): void;
   terminal?(reason: AssistantMessage["stopReason"]): void | Promise<void>;
 }
 function nativeContent(
@@ -67,6 +89,17 @@ function usage(value?: Usage): AssistantMessage["usage"] {
   };
 }
 
+function claudeUsageDetails(
+  value?: Usage,
+  callUsage?: readonly CallUsage[],
+): OmpClaudeUsageDetails | undefined {
+  const details: OmpClaudeUsageDetails = {};
+  if (callUsage?.length) details.calls = structuredClone(callUsage);
+  if (value?.modelUsage) details.modelUsage = structuredClone(value.modelUsage);
+  if (value?.costUsd !== undefined) details.costUsd = value.costUsd;
+  return Object.keys(details).length ? details : undefined;
+}
+
 /** Every call owns a native host stream; no module-level stream or session state. */
 export function projectRound(
   model: Model,
@@ -76,7 +109,7 @@ export function projectRound(
   observation: StreamObservation,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
-  let message: AssistantMessage = {
+  let message: OmpAssistantMessageWithUsage = {
     role: "assistant",
     content: [],
     api: model.api,
@@ -90,8 +123,46 @@ export function projectRound(
   const ended = new Set<number>();
   const allowed = new Set(request.tools.map((tool) => tool.name));
   const toolIds = new Set<string>();
+  const observedCalls = new Map<string, CallUsage>();
   let responded = false;
+  let usageReported = false;
   const snapshot = () => structuredClone(message);
+  function recordObservedUsage(
+    messageId: string,
+    callModel: string | undefined,
+    callUsage: Usage | undefined,
+  ): void {
+    if (!callUsage) return;
+    const prior = observedCalls.get(messageId);
+    observedCalls.set(messageId, {
+      messageId,
+      model: callModel ?? prior?.model ?? message.model,
+      usage: structuredClone(callUsage),
+    });
+    const calls = [...observedCalls.values()];
+    const totals: Usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    for (const entry of calls) {
+      totals.inputTokens += entry.usage.inputTokens;
+      totals.outputTokens += entry.usage.outputTokens;
+      totals.cacheReadTokens += entry.usage.cacheReadTokens;
+      totals.cacheWriteTokens += entry.usage.cacheWriteTokens;
+      if (entry.usage.cacheCreationEphemeral5mInputTokens !== undefined)
+        totals.cacheCreationEphemeral5mInputTokens =
+          (totals.cacheCreationEphemeral5mInputTokens ?? 0) +
+          entry.usage.cacheCreationEphemeral5mInputTokens;
+      if (entry.usage.cacheCreationEphemeral1hInputTokens !== undefined)
+        totals.cacheCreationEphemeral1hInputTokens =
+          (totals.cacheCreationEphemeral1hInputTokens ?? 0) +
+          entry.usage.cacheCreationEphemeral1hInputTokens;
+    }
+    message.usage = usage(totals);
+    message.claudeUsage = claudeUsageDetails(undefined, calls);
+  }
   function end(index: number) {
     if (ended.has(index)) return;
     ended.add(index);
@@ -313,14 +384,27 @@ export function projectRound(
           });
           for (let index = 0; index < message.content.length; index++)
             end(index);
+          const details = claudeUsageDetails(item.usage, item.callUsage);
           message = {
             ...message,
             content: structuredClone(finalContent),
             model: item.model ?? message.model,
             stopReason: item.reason,
             usage: usage(item.usage),
+            ...(details ? { claudeUsage: details } : {}),
             ...(item.error ? { errorMessage: item.error.message } : {}),
           };
+          usageReported = true;
+          observation.onRoundUsage?.({
+            roundId: item.roundId,
+            reason: item.reason,
+            model: message.model,
+            ...(item.usage ? { usage: structuredClone(item.usage) } : {}),
+            ...(item.callUsage
+              ? { callUsage: structuredClone(item.callUsage) }
+              : {}),
+            costKnown: item.usage?.costUsd !== undefined,
+          });
           await observation.terminal?.(item.reason);
           if (item.reason === "error" || item.reason === "aborted")
             stream.push({
@@ -397,6 +481,7 @@ export function projectRound(
         switch (event.type) {
           case "message_start":
             if (event.model) message.model = event.model;
+            recordObservedUsage(event.messageId, event.model, event.usage);
             break;
           case "content_start":
             set(`${event.messageId}:${event.index}`, event.content);
@@ -445,6 +530,10 @@ export function projectRound(
               ),
             );
             if (event.model) message.model = event.model;
+            recordObservedUsage(event.messageId, event.model, event.usage);
+            break;
+          case "message_end":
+            recordObservedUsage(event.messageId, undefined, event.usage);
             break;
           case "host_tool_request":
             hostCall(event.call);
@@ -471,6 +560,15 @@ export function projectRound(
         await observation.terminal?.(reason);
       } catch {
         /* Always settle the native stream even if cleanup UI fails. */
+      }
+      if (!usageReported) {
+        usageReported = true;
+        observation.onRoundUsage?.({
+          roundId: request.roundId,
+          reason,
+          model: message.model,
+          costKnown: false,
+        });
       }
       stream.push({ type: "error", reason, error: snapshot() });
       stream.end();

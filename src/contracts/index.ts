@@ -272,9 +272,17 @@ export interface Usage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  cacheCreationEphemeral5mInputTokens?: number;
+  cacheCreationEphemeral1hInputTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
   modelUsage?: JsonObject;
+}
+
+export interface CallUsage {
+  messageId: string;
+  model?: string;
+  usage: Usage;
 }
 
 export interface RuntimeError {
@@ -360,7 +368,7 @@ export type DriverEventPayload =
       mcpServers: readonly { name: string; status: string; source?: string }[];
       authSource?: string;
     }
-  | { type: "message_start"; messageId: string; model?: string }
+  | { type: "message_start"; messageId: string; model?: string; usage?: Usage }
   | {
       type: "content_start";
       messageId: string;
@@ -427,6 +435,7 @@ export type DriverEventPayload =
       resultText?: string;
       model?: string;
       usage?: Usage;
+      callUsage?: readonly CallUsage[];
       error?: RuntimeError;
     }
   | { type: "session_error"; error: RuntimeError }
@@ -466,6 +475,7 @@ export type ClaudeRoundEvent =
       pendingToolCallIds: readonly string[];
       model?: string;
       usage?: Usage;
+      callUsage?: readonly CallUsage[];
       error?: RuntimeError;
     };
 

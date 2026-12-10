@@ -1,6 +1,7 @@
 import {
   resolveResumePlan,
   type AssistantContent,
+  type CallUsage,
   type ClaudeDriverEvent,
   type ClaudeDriverSession,
   type ClaudeRoundEvent,
@@ -113,6 +114,14 @@ const tokenKeys = [
 function add(a: Usage, b: Usage): Usage {
   const sum = { ...a };
   for (const key of tokenKeys) sum[key] += b[key];
+  if (b.cacheCreationEphemeral5mInputTokens !== undefined)
+    sum.cacheCreationEphemeral5mInputTokens =
+      (sum.cacheCreationEphemeral5mInputTokens ?? 0) +
+      b.cacheCreationEphemeral5mInputTokens;
+  if (b.cacheCreationEphemeral1hInputTokens !== undefined)
+    sum.cacheCreationEphemeral1hInputTokens =
+      (sum.cacheCreationEphemeral1hInputTokens ?? 0) +
+      b.cacheCreationEphemeral1hInputTokens;
   if (b.reasoningTokens !== undefined)
     sum.reasoningTokens = (sum.reasoningTokens ?? 0) + b.reasoningTokens;
   return sum;
@@ -357,16 +366,45 @@ export function createClaudeRuntime(
     );
     const content = contentOf(round);
     let roundUsage: Usage | undefined;
-    for (const msg of round.messages.values())
-      if (msg.usage) roundUsage = add(roundUsage ?? zero(), msg.usage);
+    const callUsage: CallUsage[] = [];
+    for (const msg of round.messages.values()) {
+      if (msg.usage) {
+        callUsage.push({
+          messageId: msg.id,
+          model: msg.model,
+          usage: structuredClone(msg.usage),
+        });
+        roundUsage = add(roundUsage ?? zero(), msg.usage);
+      }
+    }
     if (terminal?.usage) {
       // Message usage is per assistant step. Result usage is per turn, while
       // modelUsage/cost are cumulative query reports; never sum their totals.
       const reported = terminal.usage;
+      const priorBuckets = {
+        e5m: roundUsage?.cacheCreationEphemeral5mInputTokens,
+        e1h: roundUsage?.cacheCreationEphemeral1hInputTokens,
+      };
       if (tokenKeys.every((key) => reported[key] >= session.turnUsage[key])) {
         const remaining = zero();
         for (const key of tokenKeys)
           remaining[key] = Math.max(0, reported[key] - session.turnUsage[key]);
+        if (reported.cacheCreationEphemeral5mInputTokens !== undefined)
+          remaining.cacheCreationEphemeral5mInputTokens = Math.max(
+            0,
+            reported.cacheCreationEphemeral5mInputTokens -
+              (session.turnUsage.cacheCreationEphemeral5mInputTokens ?? 0),
+          );
+        else if (priorBuckets.e5m !== undefined)
+          remaining.cacheCreationEphemeral5mInputTokens = priorBuckets.e5m;
+        if (reported.cacheCreationEphemeral1hInputTokens !== undefined)
+          remaining.cacheCreationEphemeral1hInputTokens = Math.max(
+            0,
+            reported.cacheCreationEphemeral1hInputTokens -
+              (session.turnUsage.cacheCreationEphemeral1hInputTokens ?? 0),
+          );
+        else if (priorBuckets.e1h !== undefined)
+          remaining.cacheCreationEphemeral1hInputTokens = priorBuckets.e1h;
         if (reported.reasoningTokens !== undefined)
           remaining.reasoningTokens = Math.max(
             0,
@@ -381,6 +419,10 @@ export function createClaudeRuntime(
           reported.costUsd - (session.lastCost ?? 0),
         );
         session.lastCost = reported.costUsd;
+      }
+      if (reported.modelUsage) {
+        roundUsage ??= zero();
+        roundUsage.modelUsage = structuredClone(reported.modelUsage);
       }
     }
     if (roundUsage) session.turnUsage = add(session.turnUsage, roundUsage);
@@ -397,6 +439,7 @@ export function createClaudeRuntime(
         reason === "toolUse" ? [...round.proposals.keys()] : [],
       model,
       ...(roundUsage ? { usage: roundUsage } : {}),
+      ...(callUsage.length ? { callUsage } : {}),
       ...(runtimeError ? { error: runtimeError } : {}),
     });
     round.channel.end();
@@ -1067,6 +1110,7 @@ export function createClaudeRuntime(
       case "message_start": {
         const msg = message(round, event.messageId);
         msg.model = event.model;
+        if (event.usage) msg.usage = event.usage;
         break;
       }
       case "content_start": {
