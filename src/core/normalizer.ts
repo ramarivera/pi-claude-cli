@@ -7,6 +7,7 @@ import type {
   JsonObject,
   JsonValue,
   RuntimeError,
+  ToolResultContent,
   UnsequencedClaudeDriverEvent as Event,
   Usage,
 } from "../contracts/index.js";
@@ -167,6 +168,59 @@ function attribution(data: RecordValue): EventAttribution {
   };
 }
 
+/** Claude's own results for native calls this normalizer reported. */
+function nativeToolResults(
+  data: RecordValue,
+  a: EventAttribution,
+  calls: ReadonlySet<string>,
+  reported: Set<string>,
+): Event[] {
+  const message = record(data.message);
+  if (!message || !Array.isArray(message.content)) return [];
+  const events: Event[] = [];
+  for (const value of message.content) {
+    const block = record(value);
+    const id = string(block?.tool_use_id);
+    if (block?.type !== "tool_result" || !id || !calls.has(id)) continue;
+    if (reported.has(id)) continue;
+    reported.add(id);
+    const raw = block.content;
+    const content: ToolResultContent[] =
+      typeof raw === "string"
+        ? [{ type: "text", text: raw }]
+        : Array.isArray(raw)
+          ? raw.flatMap((item): ToolResultContent[] => {
+              const part = record(item);
+              if (part?.type === "text" && typeof part.text === "string")
+                return [{ type: "text", text: part.text }];
+              const source = record(part?.source);
+              if (
+                part?.type === "image" &&
+                source?.type === "base64" &&
+                typeof source.data === "string" &&
+                typeof source.media_type === "string"
+              )
+                return [
+                  {
+                    type: "image",
+                    data: source.data,
+                    mimeType: source.media_type,
+                  },
+                ];
+              return [];
+            })
+          : [];
+    events.push({
+      type: "native_tool_result",
+      toolUseId: id,
+      content,
+      isError: block.is_error === true,
+      attribution: { ...a, toolUseId: id },
+    });
+  }
+  return events;
+}
+
 /** Version-neutral envelope parsing shared by CLI and SDK. Never infers an MCP park. */
 export function createClaudeEventNormalizer(
   options: ClaudeEventNormalizerOptions,
@@ -177,6 +231,9 @@ export function createClaudeEventNormalizer(
   const results = new Set<string>();
   const terminalContexts = new Set<string>();
   const tools = new Set(options.tools.map((tool) => tool.name));
+  /** Native tool use ids already reported, so each call and result is sent once. */
+  const nativeCalls = new Set<string>();
+  const nativeResults = new Set<string>();
   const prefix = `mcp__${options.hostMcpServerName}__`;
   let initializedId: string | undefined;
   let generation = 0;
@@ -248,6 +305,7 @@ export function createClaudeEventNormalizer(
     value: unknown,
     a: EventAttribution,
     events: Event[],
+    complete = false,
   ): AssistantContent | undefined => {
     const block = record(value);
     if (!block) {
@@ -313,6 +371,15 @@ export function createClaudeEventNormalizer(
             name: name.slice(prefix.length),
             arguments: input,
           };
+        if (complete && !nativeCalls.has(id)) {
+          nativeCalls.add(id);
+          events.push({
+            type: "native_tool_use",
+            call: { type: "tool_call", id, name, arguments: input },
+            owner: a.parentToolUseId || a.agentId ? "subagent" : "claude",
+            attribution: { ...a, toolUseId: id },
+          });
+        }
         events.push(
           observe(
             "tool-progress",
@@ -591,7 +658,7 @@ export function createClaudeEventNormalizer(
           indexes: number[] = [];
         const full = raw.content.length > 1 || raw.stop_reason != null;
         for (let i = 0; i < raw.content.length; i++) {
-          const block = content(raw.content[i], attr, events);
+          const block = content(raw.content[i], attr, events, true);
           if (!block) continue;
           let index = i;
           if (!full) {
@@ -730,7 +797,11 @@ export function createClaudeEventNormalizer(
           },
         ];
       }
-      if (data.type === "user") return [observe("user-input", "user", data, a)];
+      if (data.type === "user")
+        return [
+          ...nativeToolResults(data, a, nativeCalls, nativeResults),
+          observe("user-input", "user", data, a),
+        ];
       if (data.type === "rate_limit_event")
         return [observe("rate-limit", "rate_limit_event", data, a)];
       if (data.type === "tool_progress" && !string(data.tool_use_id))

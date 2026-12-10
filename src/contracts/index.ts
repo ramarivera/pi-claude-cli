@@ -422,6 +422,22 @@ export type DriverEventPayload =
       /** Emitted when MCP tools/call actually parks, never inferred from ordering. */
       call: HostToolCall;
     }
+  | {
+      /**
+       * One of Claude's own tool calls, complete, from the assistant message
+       * that carries it. Not a request to the host: Claude runs it.
+       */
+      type: "native_tool_use";
+      call: HostToolCall;
+      owner: "claude" | "subagent";
+    }
+  | {
+      /** Claude's own result for a `native_tool_use` call. */
+      type: "native_tool_result";
+      toolUseId: string;
+      content: readonly ToolResultContent[];
+      isError: boolean;
+    }
   | { type: "interaction_request"; request: InteractionRequest }
   | { type: "interaction_cancel"; requestId: string }
   | {

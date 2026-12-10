@@ -1052,7 +1052,9 @@ export function createClaudeRuntime(
         );
       if (
         round.request.settings.forwardSubagentText ||
-        event.type === "observation"
+        event.type === "observation" ||
+        event.type === "native_tool_use" ||
+        event.type === "native_tool_result"
       )
         round.channel.push({
           type: "driver_event",
