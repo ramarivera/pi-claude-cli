@@ -199,6 +199,12 @@ class SdkSession implements ClaudeDriverSession {
       model: request.model,
       systemPrompt: hostToolSystemPrompt(request),
       pathToClaudeCodeExecutable: options.executable,
+      ...(options.spawnProcess
+        ? {
+            spawnClaudeCodeProcess: (spawnOptions) =>
+              options.spawnProcess!(spawnOptions),
+          }
+        : {}),
       env: {
         ...this.env,
         MCP_TOOL_TIMEOUT: String(request.settings.toolResultTimeoutMs),

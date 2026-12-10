@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PassThrough } from "node:stream";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
   ClaudeDriverSession,
   ClaudeEventNormalizerFactory,
   DriverSessionRequest,
+  SpawnProcessOptions,
+  SpawnedProcessHandle,
   UnsequencedClaudeDriverEvent,
 } from "../../../src/contracts/index.js";
 import {
@@ -873,4 +876,53 @@ it("admits active queued input after an original result and reactivates boundary
   });
   await session.close();
   expect(await idle).toMatchObject({ done: true });
+});
+
+describe("custom process spawner", () => {
+  it("omits spawnClaudeCodeProcess by default and passes spawnProcess through when configured", async () => {
+    const defaultTransport = transport();
+    await open(defaultTransport, request());
+    expect(defaultTransport.options.spawnClaudeCodeProcess).toBeUndefined();
+
+    const received: SpawnProcessOptions[] = [];
+    const fakeHandle: SpawnedProcessHandle = {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      killed: false,
+      exitCode: null,
+      kill: vi.fn(() => true),
+      on: vi.fn(),
+      once: vi.fn(),
+      off: vi.fn(),
+    };
+    const spawnProcess = vi.fn((spawnOptions: SpawnProcessOptions) => {
+      received.push(spawnOptions);
+      return fakeHandle;
+    });
+    const customTransport = transport();
+    const session = await createSdkDriver({
+      query: customTransport.query,
+      environment: cleanEnvironment,
+      executable: "/tmp/official-claude",
+      normalizerFactory,
+      shutdownTimeoutMs: 30,
+      spawnProcess,
+    }).openSession(request());
+    sessions.push(session);
+
+    expect(typeof customTransport.options.spawnClaudeCodeProcess).toBe(
+      "function",
+    );
+    const controller = new AbortController();
+    const sample = {
+      command: "/tmp/official-claude",
+      args: ["--output-format", "stream-json"],
+      cwd: "/tmp/sandbox",
+      env: { CLAUDE_CONFIG_DIR: "/tmp/offline-login-selection" },
+      signal: controller.signal,
+    };
+    const handle = customTransport.options.spawnClaudeCodeProcess!(sample);
+    expect(handle).toBe(fakeHandle);
+    expect(received).toEqual([sample]);
+  });
 });
