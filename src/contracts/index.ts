@@ -439,6 +439,24 @@ export type DriverEventPayload =
       /** Emitted when MCP tools/call actually parks, never inferred from ordering. */
       call: HostToolCall;
     }
+  | {
+      /**
+       * A complete `tool_use` block outside the host MCP namespace (Claude's
+       * own tools and user MCP tools), from the assistant message that
+       * carries it. The host doesn't run it. Subagent calls are included;
+       * transports receive them only with subagent text forwarding on.
+       */
+      type: "native_tool_use";
+      call: HostToolCall;
+      owner: "claude" | "subagent";
+    }
+  | {
+      /** Claude's own result for a `native_tool_use` call. */
+      type: "native_tool_result";
+      toolUseId: string;
+      content: readonly ToolResultContent[];
+      isError: boolean;
+    }
   | { type: "interaction_request"; request: InteractionRequest }
   | { type: "interaction_cancel"; requestId: string }
   | {
