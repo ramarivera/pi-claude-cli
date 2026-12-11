@@ -320,12 +320,6 @@ export class ControlChannel {
       );
       return;
     }
-    if (!this.session.settings.nativeToolGate) {
-      void this.reply(id, preToolUseOutput({ behavior: "allow" })).catch(() =>
-        this.fail("Subagent tool hook write failed"),
-      );
-      return;
-    }
     this.park({
       kind: "tool-use",
       requestId: id,
