@@ -18,6 +18,7 @@ import type {
   AuthProvider,
   AuthRequestContext,
   ClaudeRuntime,
+  NativeToolPolicy,
 } from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
 import {
@@ -32,11 +33,30 @@ export type {
   OmpRoundUsage,
 } from "./stream.js";
 
+/** What a host knows when it picks a round's tool mode. */
+export interface ToolModeContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
+  /**
+   * Picks each round's tool mode. `read-only` limits Claude Code's own tools
+   * to Read, Glob and Grep with its `plan` permission mode. Changing the mode
+   * starts a new Claude session for the next round. Default `full`.
+   */
+  toolMode?: (context: ToolModeContext) => "full" | "read-only";
+  /** Replaces the configured runtime; it then owns any native tool policy. */
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
   ) => Promise<ClaudeRuntime>;
+  /**
+   * Decides every native Claude tool call before it runs (PreToolUse on both
+   * transports). Without it no hook is registered, exactly as before.
+   */
+  nativeToolPolicy?: NativeToolPolicy;
   /**
    * Supplies credentials when a session starts and after each reset. Without
    * it the adapter keeps using the configuration's environment credentials,
@@ -90,6 +110,12 @@ async function resolveHostAuth(
   return value;
 }
 
+/** A host's tool mode is checked before it can select a session. */
+function hostToolMode(value: unknown): "full" | "read-only" {
+  if (value === "full" || value === "read-only") return value;
+  throw new Error("Host tool mode must be full or read-only");
+}
+
 export function registerOmpAdapter(
   api: ExtensionAPI,
   options: OmpAdapterOptions = {},
@@ -111,7 +137,11 @@ export function registerOmpAdapter(
     context: AuthRequestContext,
   ) => resolveHostAuth(options.auth!, state, signal, context);
   const lifecycle = new OmpLifecycle(() =>
-    (options.runtimeFactory ?? createConfiguredRuntime)(configuration),
+    options.runtimeFactory
+      ? options.runtimeFactory(configuration)
+      : createConfiguredRuntime(configuration, {
+          nativeToolPolicy: options.nativeToolPolicy,
+        }),
   );
   lifecycle.register(api);
   api.registerProvider("pi-claude-cli", {
@@ -154,6 +184,27 @@ export function registerOmpAdapter(
           state.roundOwner = roundOwner;
           ownsRound = true;
           await state.cleanup;
+          const toolMode = options.toolMode
+            ? hostToolMode(
+                options.toolMode({
+                  sessionId: state.hostSessionId,
+                  cwd: streamOptions.cwd ?? state.cwd,
+                  model: model.id,
+                }),
+              )
+            : undefined;
+          // A mode change ends the resident Claude session first, so the next
+          // session starts from the host transcript (including any accepted
+          // correction) under the new mode instead of failing its resume.
+          if (
+            toolMode !== undefined &&
+            state.toolMode !== undefined &&
+            state.toolMode !== toolMode
+          ) {
+            state.toolMode = undefined;
+            await lifecycle.invalidate(state, "reset");
+          }
+          if (toolMode !== undefined) state.toolMode = toolMode;
           generation = state.generation;
           const signal = lifecycle.bindAbort(state, streamOptions.signal);
           if (signal.aborted)
@@ -177,7 +228,13 @@ export function registerOmpAdapter(
             model,
             context,
             { ...streamOptions, signal },
-            { ...configuration, auth },
+            {
+              ...configuration,
+              auth,
+              ...(toolMode
+                ? { settings: { ...configuration.settings, toolMode } }
+                : {}),
+            },
             { ...state.identity },
             state.cwd,
           );

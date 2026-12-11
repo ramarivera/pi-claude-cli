@@ -1925,11 +1925,33 @@
           },
           "expected": [
             {
+              "type": "native_tool_use",
+              "call": {
+                "type": "tool_call",
+                "id": "claude-tool",
+                "name": "Read",
+                "arguments": {
+                  "file_path": "fixture.txt"
+                }
+              },
+              "owner": "claude"
+            },
+            {
               "type": "observation",
               "data": {
                 "owner": "claude",
                 "tool_use_id": "claude-tool"
               }
+            },
+            {
+              "type": "native_tool_use",
+              "call": {
+                "type": "tool_call",
+                "id": "user-tool",
+                "name": "mcp__external__read",
+                "arguments": {}
+              },
+              "owner": "claude"
             },
             {
               "type": "observation",

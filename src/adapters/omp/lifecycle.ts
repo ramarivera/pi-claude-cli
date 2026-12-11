@@ -32,6 +32,8 @@ export interface OmpSessionState {
   nativeKey: string;
   key: string;
   disposable: boolean;
+  /** The host-selected tool mode the resident Claude session runs with. */
+  toolMode?: "full" | "read-only";
   /** Host-supplied credentials, kept for the session generation they started. */
   hostAuth?: { generation: number; value: AuthConfig };
 }

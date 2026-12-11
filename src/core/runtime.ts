@@ -22,6 +22,8 @@ import {
   type Usage,
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
+import { gateSettings, NativeToolDecisions } from "./native-tool-policy.js";
+import { effectiveSettings } from "./tool-mode.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -233,15 +235,16 @@ function message(round: Round, id: string): Message {
   return existing;
 }
 function permission(
-  request: InteractionRequest,
+  request: Exclude<InteractionRequest, { kind: "tool-use" }>,
   round: HostRoundRequest,
 ): InteractionResponse {
   if (request.kind === "permission") {
     const host = round.tools.some(
       (tool) => request.toolName === `mcp__host__${tool.name}`,
     );
-    const native = round.settings.claudeTools.includes(request.toolName);
-    const userMcp = round.settings.userMcpServers.some((server) =>
+    const settings = effectiveSettings(round.settings);
+    const native = settings.claudeTools.includes(request.toolName);
+    const userMcp = settings.userMcpServers.some((server) =>
       request.toolName.startsWith(`mcp__${server.name}__`),
     );
     return {
@@ -455,6 +458,17 @@ export function createClaudeRuntime(
       session.turnId = undefined;
   };
 
+  const decisions = new WeakMap<Session, NativeToolDecisions>();
+  const decisionsFor = (session: Session): NativeToolDecisions => {
+    let pending = decisions.get(session);
+    if (!pending) {
+      pending = new NativeToolDecisions(options.nativeToolPolicy, (response) =>
+        track(session, session.driver.answerInteraction(response)),
+      );
+      decisions.set(session, pending);
+    }
+    return pending;
+  };
   const track = (session: Session, operation: Promise<void>): void => {
     session.operations.add(operation);
     void operation
@@ -472,6 +486,7 @@ export function createClaudeRuntime(
   const dispose = (session: Session): Promise<void> => {
     if (session.closing) return session.closing;
     session.closed = true;
+    decisions.get(session)?.cancelAll();
     session.active?.admissionStop?.abort();
     clearTimeout(session.queuedSteering?.timer);
     clearTimeout(session.continuation?.timer);
@@ -964,6 +979,8 @@ export function createClaudeRuntime(
         return;
       }
     }
+    if (event.type === "interaction_cancel")
+      decisions.get(session)?.cancel(event.requestId);
     if (event.type === "interaction_request" && !replay) {
       if (
         !event.request.requestId ||
@@ -980,12 +997,14 @@ export function createClaudeRuntime(
         }
         return;
       }
-      track(
-        session,
-        session.driver.answerInteraction(
-          permission(event.request, session.active?.request ?? session.request),
-        ),
-      );
+      const round = session.active?.request ?? session.request;
+      if (event.request.kind === "tool-use")
+        decisionsFor(session).start(event.request, round);
+      else
+        track(
+          session,
+          session.driver.answerInteraction(permission(event.request, round)),
+        );
     }
     if (
       !child &&
@@ -1078,7 +1097,9 @@ export function createClaudeRuntime(
         );
       if (
         round.request.settings.forwardSubagentText ||
-        event.type === "observation"
+        event.type === "observation" ||
+        event.type === "native_tool_use" ||
+        event.type === "native_tool_result"
       )
         round.channel.push({
           type: "driver_event",
@@ -1345,7 +1366,10 @@ export function createClaudeRuntime(
       model: request.model,
       systemPrompt: request.systemPrompt,
       tools: request.tools,
-      settings: request.settings,
+      settings: gateSettings(
+        effectiveSettings(request.settings),
+        Boolean(options.nativeToolPolicy),
+      ),
       auth: request.auth,
     });
     const session: Session = {
