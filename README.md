@@ -89,6 +89,21 @@ Both entrypoints use the same environment settings. Restart/reload the extension
 
 Login mode rejects inherited API-key, auth-token, endpoint and cloud-provider overrides rather than silently changing authentication or billing. `CLAUDE_CONFIG_DIR` can select the official runtime's existing login configuration. API-key mode requires `ANTHROPIC_API_KEY`; `ANTHROPIC_BASE_URL` is optional in that mode. No token is copied into host auth storage.
 
+### Host decisions for Claude's own tools
+
+An OMP extension that embeds the adapter can decide every native Claude tool call before it runs:
+
+```ts
+registerOmpAdapter(api, {
+  nativeToolPolicy: ({ call, round }) =>
+    call.name === "Bash"
+      ? { behavior: "deny", message: "Commands are off for this task" }
+      : { behavior: "allow" },
+});
+```
+
+Both drivers register a PreToolUse hook only when a policy is given, so the policy sees every call, including reads Claude Code wouldn't ask about. `call` carries the native tool use id, name and input. `owner` is `claude` for the main conversation or `subagent` for a Claude subagent, with `agentId` when Claude Code supplies one. `round` is the current round without credentials. A deny reaches Claude with the host's message. A throw, a missing decision, a timeout (`PI_CLAUDE_TOOL_TIMEOUT_MS`) or a closed session denies. The policy's second argument is an `AbortSignal` that fires when the call stops waiting (deadline, Claude cancelling the hook, or the session closing); a decision that arrives after that is dropped. `round.settings.userMcpServers` keeps server names but replaces header and environment values with `[redacted]`. Calls to host tools (`mcp__host__*`) aren't asked about, since the host runs those itself. `createClaudeRuntime({ driver, nativeToolPolicy })` offers the same option to other embedders.
+
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 
 ## Verification

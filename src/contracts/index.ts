@@ -159,6 +159,12 @@ export interface RuntimeSettings {
   userMcpServers: readonly UserMcpServer[];
   forwardSubagentText?: boolean;
   settingSources?: readonly ("user" | "project" | "local")[];
+  /**
+   * Ask the host, through a `tool-use` interaction, before every native
+   * (non-host) tool call runs. Set by the runtime when the host supplies a
+   * native tool policy; drivers register a PreToolUse hook only when true.
+   */
+  nativeToolGate?: boolean;
   /** "replace" (default) replaces Claude's system prompt; "append-preset" appends to the claude_code preset. */
   systemPromptMode?: SystemPromptMode;
 }
@@ -213,7 +219,12 @@ export interface DriverCapabilities {
   structuredToolResults: boolean;
   images: boolean;
   steering: "unsupported" | "tool-boundary" | "active-queue" | "live";
-  interactions: readonly ("permission" | "elicitation" | "dialog")[];
+  interactions: readonly (
+    | "permission"
+    | "elicitation"
+    | "dialog"
+    | "tool-use"
+  )[];
   supportedDialogKinds: readonly string[];
   forwardSubagentText: boolean;
 }
@@ -312,6 +323,18 @@ export interface RuntimeError {
 
 export type InteractionRequest =
   | {
+      /** A native tool call about to run; the host allows or denies it. */
+      kind: "tool-use";
+      requestId: string;
+      toolUseId: string;
+      toolName: string;
+      input: JsonObject;
+      /** Who made the call: the main conversation or a subagent. */
+      owner: NativeToolOwner;
+      /** The subagent's id, when Claude Code supplies one. */
+      agentId?: string;
+    }
+  | {
       kind: "permission";
       requestId: string;
       toolUseId: string;
@@ -338,6 +361,11 @@ export type InteractionRequest =
     };
 
 export type InteractionResponse =
+  | {
+      kind: "tool-use";
+      requestId: string;
+      decision: NativeToolDecision;
+    }
   | {
       kind: "permission";
       requestId: string;
@@ -578,8 +606,36 @@ export interface ClaudeRuntime {
   closeAll(): Promise<void>;
 }
 
+export type NativeToolDecision =
+  | { behavior: "allow" }
+  | { behavior: "deny"; message: string };
+
+/** One native tool call and its round, without credentials or MCP secrets. */
+export type NativeToolOwner = "claude" | "subagent";
+
+export interface NativeToolDecisionRequest {
+  call: { id: string; name: string; input: JsonObject };
+  /** `subagent` when a Claude subagent made the call, else `claude`. */
+  owner: NativeToolOwner;
+  /** The subagent's id, when Claude Code supplies one. */
+  agentId?: string;
+  round: Omit<HostRoundRequest, "auth" | "signal" | "activeSteering">;
+}
+
+/**
+ * Decides every native tool call before it runs, on both transports. Throwing
+ * or rejecting denies the call.
+ */
+export type NativeToolPolicy = (
+  request: NativeToolDecisionRequest,
+  /** Aborted when the call no longer waits: deadline, cancellation or close. */
+  signal: AbortSignal,
+) => NativeToolDecision | Promise<NativeToolDecision>;
+
 export interface ClaudeRuntimeOptions {
   driver: ClaudeDriver;
+  /** Opt-in host decision for every native tool call. Unset: no hook, as before. */
+  nativeToolPolicy?: NativeToolPolicy;
 }
 export type ClaudeRuntimeFactory = (
   options: ClaudeRuntimeOptions,
