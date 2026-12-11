@@ -32,6 +32,7 @@ export type {
   OmpClaudeUsageDetails,
   OmpRoundUsage,
 } from "./stream.js";
+import { registerNativeTools } from "./native-tools.js";
 
 /** What a host knows when it picks a round's tool mode. */
 export interface ToolModeContext {
@@ -63,6 +64,13 @@ export interface OmpAdapterOptions {
    * exactly as before.
    */
   auth?: AuthProvider;
+  /**
+   * `visible`: each of Claude's own tool calls runs through OMP as the tool
+   * `claude_<snake_case name>` (registered here for every enabled native
+   * tool), so OMP's approval, vetoes and tool events cover it, and the tool
+   * result is Claude's own. Without it native calls stay inside Claude Code.
+   */
+  nativeToolCalls?: "visible";
   onRoundUsage?: (report: OmpRoundUsage) => void;
 }
 
@@ -126,11 +134,18 @@ export function registerOmpAdapter(
     Pick<typeof OmpCatalog, "getBundledModels">;
   if (typeof getBundledModels !== "function")
     throw new Error("OMP native extension catalog export is unavailable");
-  const configuration =
+  const configured =
     options.configuration ??
     readRuntimeConfiguration(process.env, {
       auth: options.auth ? "host" : "environment",
     });
+  const configuration: RuntimeConfiguration =
+    options.nativeToolCalls === "visible"
+      ? {
+          ...configured,
+          settings: { ...configured.settings, nativeToolCalls: "host" },
+        }
+      : configured;
   const hostAuth = (
     state: OmpSessionState,
     signal: AbortSignal,
@@ -143,6 +158,10 @@ export function registerOmpAdapter(
           nativeToolPolicy: options.nativeToolPolicy,
         }),
   );
+  if (options.nativeToolCalls === "visible")
+    registerNativeTools(api, configuration.settings.claudeTools, () =>
+      lifecycle.runtime(),
+    );
   lifecycle.register(api);
   api.registerProvider("pi-claude-cli", {
     api: "pi-claude-cli",
