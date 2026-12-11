@@ -455,6 +455,9 @@ class CliSession implements ClaudeDriverSession {
       "--setting-sources",
       (this.request.settings.settingSources ?? []).join(","),
       "--no-session-persistence",
+      ...(this.request.settings.toolMode === "read-only"
+        ? ["--permission-mode", "plan"]
+        : []),
     ];
     if (this.request.settings.effort)
       args.push("--effort", this.request.settings.effort);

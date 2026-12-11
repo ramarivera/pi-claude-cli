@@ -165,6 +165,11 @@ export interface RuntimeSettings {
    * native tool policy; drivers register a PreToolUse hook only when true.
    */
   nativeToolGate?: boolean;
+  /**
+   * `read-only`: only the enabled Read, Glob and Grep native tools, no user MCP
+   * servers, and Claude Code's `plan` permission mode. Default `full`.
+   */
+  toolMode?: "full" | "read-only";
   /** "replace" (default) replaces Claude's system prompt; "append-preset" appends to the claude_code preset. */
   systemPromptMode?: SystemPromptMode;
 }

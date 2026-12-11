@@ -27,8 +27,21 @@ export type {
   OmpRoundUsage,
 } from "./stream.js";
 
+/** What a host knows when it picks a round's tool mode. */
+export interface ToolModeContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
+  /**
+   * Picks each round's tool mode. `read-only` limits Claude Code's own tools
+   * to Read, Glob and Grep with its `plan` permission mode. Changing the mode
+   * starts a new Claude session for the next round. Default `full`.
+   */
+  toolMode?: (context: ToolModeContext) => "full" | "read-only";
   /** Replaces the configured runtime; it then owns any native tool policy. */
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
@@ -40,6 +53,12 @@ export interface OmpAdapterOptions {
   nativeToolPolicy?: NativeToolPolicy;
   onRoundUsage?: (report: OmpRoundUsage) => void;
 }
+/** A host's tool mode is checked before it can select a session. */
+function hostToolMode(value: unknown): "full" | "read-only" {
+  if (value === "full" || value === "read-only") return value;
+  throw new Error("Host tool mode must be full or read-only");
+}
+
 export function registerOmpAdapter(
   api: ExtensionAPI,
   options: OmpAdapterOptions = {},
@@ -99,6 +118,27 @@ export function registerOmpAdapter(
           state.roundOwner = roundOwner;
           ownsRound = true;
           await state.cleanup;
+          const toolMode = options.toolMode
+            ? hostToolMode(
+                options.toolMode({
+                  sessionId: state.hostSessionId,
+                  cwd: streamOptions.cwd ?? state.cwd,
+                  model: model.id,
+                }),
+              )
+            : undefined;
+          // A mode change ends the resident Claude session first, so the next
+          // session starts from the host transcript (including any accepted
+          // correction) under the new mode instead of failing its resume.
+          if (
+            toolMode !== undefined &&
+            state.toolMode !== undefined &&
+            state.toolMode !== toolMode
+          ) {
+            state.toolMode = undefined;
+            await lifecycle.invalidate(state, "reset");
+          }
+          if (toolMode !== undefined) state.toolMode = toolMode;
           generation = state.generation;
           const signal = lifecycle.bindAbort(state, streamOptions.signal);
           if (signal.aborted)
@@ -107,7 +147,12 @@ export function registerOmpAdapter(
             model,
             context,
             { ...streamOptions, signal },
-            configuration,
+            toolMode
+              ? {
+                  ...configuration,
+                  settings: { ...configuration.settings, toolMode },
+                }
+              : configuration,
             { ...state.identity },
             state.cwd,
           );

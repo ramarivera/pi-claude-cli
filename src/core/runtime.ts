@@ -23,6 +23,7 @@ import {
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
 import { gateSettings, NativeToolDecisions } from "./native-tool-policy.js";
+import { effectiveSettings } from "./tool-mode.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -241,8 +242,9 @@ function permission(
     const host = round.tools.some(
       (tool) => request.toolName === `mcp__host__${tool.name}`,
     );
-    const native = round.settings.claudeTools.includes(request.toolName);
-    const userMcp = round.settings.userMcpServers.some((server) =>
+    const settings = effectiveSettings(round.settings);
+    const native = settings.claudeTools.includes(request.toolName);
+    const userMcp = settings.userMcpServers.some((server) =>
       request.toolName.startsWith(`mcp__${server.name}__`),
     );
     return {
@@ -1365,7 +1367,7 @@ export function createClaudeRuntime(
       systemPrompt: request.systemPrompt,
       tools: request.tools,
       settings: gateSettings(
-        request.settings,
+        effectiveSettings(request.settings),
         Boolean(options.nativeToolPolicy),
       ),
       auth: request.auth,

@@ -108,6 +108,19 @@ Both drivers register a PreToolUse hook only when a policy is given, so the poli
 
 Both drivers report each of Claude's own tool calls to the embedding runtime. A `native_tool_use` driver event carries the tool use id, the native name, the complete input and the `owner` (`claude` or `subagent`). It is emitted once, from the assistant message that carries the call. A `native_tool_result` event carries Claude's own result (text and images) and `isError`. Both reach the round's event stream as `driver_event`s. `native_tool_use` covers Claude's own tools and user MCP tools. Names in the host MCP namespace (`mcp__host__*`) are never reported as native, even when inactive or used by a subagent. Subagent calls and results only arrive when the transports receive child messages, which needs `PI_CLAUDE_FORWARD_SUBAGENT_TEXT=1`; that setting is off by default.
 
+### Read-only turns
+
+An OMP extension that embeds the adapter can mark rounds read-only:
+
+```ts
+registerOmpAdapter(api, {
+  toolMode: ({ sessionId, cwd, model }) =>
+    planning(sessionId) ? "read-only" : "full",
+});
+```
+
+A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. When the mode changes, the adapter first ends the resident Claude session, so the next session starts from the host transcript (including an accepted live correction) under the new mode. `RuntimeSettings.toolMode` offers the same choice to other embedders.
+
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 
 ## Verification
