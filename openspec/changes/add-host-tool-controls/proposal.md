@@ -8,6 +8,7 @@ This change adds opt-in host controls. Without them, behaviour stays exactly as 
 - Native tool decisions: an opt-in host handler decides allow or deny for every native tool call before it runs, on both transports, with the round's context.
 - Native tool visibility: each native call (real name, stable id, input, then its result) reaches the host through its own tool-event stream.
 - Read-only turns: a host-selectable mode that restricts a turn to read-only tools and Claude Code's `plan` permission mode.
+- Type declarations: the package ships `.d.ts` files for every export, so a host with stricter compiler options than the plugin's doesn't type-check the plugin's sources.
 - Model listing: a host can ask which models the installed Claude Code offers without sending a prompt.
 
 No new runtime dependency. Publishing, tags and releases are outside this change.
