@@ -123,7 +123,7 @@ A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools
 
 ### Embedding hosts
 
-An OMP extension that embeds the adapter can register it itself and supply credentials when each round runs, instead of through the environment:
+An OMP extension that embeds the adapter can register it itself and supply credentials when each Claude session starts, instead of through the environment:
 
 ```ts
 import {
@@ -142,6 +142,21 @@ registerOmpAdapter(api, {
 ```
 
 The provider may be async. It is called when a Claude session starts for a host session, and again after any reset (a failed or aborted round, compaction, a tree change). Rounds inside one session reuse that session's credentials, because a running Claude process can't switch them; changing them mid-session would rebuild the session and lose work such as an accepted steering message. A credential lookup counts against OMP's first-event timeout. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
+
+To show which models the installed Claude Code offers, without sending a prompt:
+
+```ts
+import { listClaudeModels } from "@ramarivera/pi-claude-cli/omp";
+
+const models = await listClaudeModels({
+  auth: { mode: "claude-login" },
+  driver: "sdk", // or "cli"
+  signal,
+});
+// [{ id: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus", effortLevels: ["low", ...] }, ...]
+```
+
+Claude Code starts with the same credential and environment rules as a session, answers its `initialize` request with the model list, and is closed; no model call is made. The list comes from the installed Claude Code and the settings it reads, so pass the same `settingSources` your sessions use. It doesn't check that the account can use each model. The default timeout is 15 seconds.
 
 ### Claude's own tool calls as OMP tool executions
 
