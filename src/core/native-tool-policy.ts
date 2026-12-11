@@ -89,34 +89,43 @@ export async function decideNativeTool(
  * aborted and a late answer is dropped instead of being sent.
  */
 export class NativeToolDecisions {
-  private readonly pending = new Map<string, AbortController>();
+  private readonly pending = new Map<
+    string,
+    { controller: AbortController; request: ToolUseRequest }
+  >();
 
   constructor(
     private readonly policy: NativeToolPolicy | undefined,
     /** Sends a live decision; its own write failures still fail the session. */
-    private readonly answer: (response: InteractionResponse) => void,
+    private readonly answer: (
+      response: InteractionResponse,
+      request: ToolUseRequest,
+    ) => void,
   ) {}
 
   start(request: ToolUseRequest, round: HostRoundRequest): void {
-    this.pending.get(request.requestId)?.abort();
+    this.pending.get(request.requestId)?.controller.abort();
     const controller = new AbortController();
-    this.pending.set(request.requestId, controller);
+    this.pending.set(request.requestId, { controller, request });
     void decideNativeTool(request, round, this.policy, controller.signal).then(
       (response) => {
         if (controller.signal.aborted) return;
         this.pending.delete(request.requestId);
-        this.answer(response);
+        this.answer(response, request);
       },
     );
   }
 
-  cancel(requestId: string): void {
-    this.pending.get(requestId)?.abort();
+  /** The driver stopped waiting (its deadline or Claude's cancel): it denies. */
+  cancel(requestId: string): ToolUseRequest | undefined {
+    const pending = this.pending.get(requestId);
+    pending?.controller.abort();
     this.pending.delete(requestId);
+    return pending?.request;
   }
 
   cancelAll(): void {
-    for (const controller of this.pending.values()) controller.abort();
+    for (const { controller } of this.pending.values()) controller.abort();
     this.pending.clear();
   }
 }

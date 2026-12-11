@@ -25,6 +25,7 @@ import { Channel } from "./channel.js";
 import { gateSettings, NativeToolDecisions } from "./native-tool-policy.js";
 import {
   NativeResultWaiters,
+  nativeToolCallName,
   projectedNativeName,
 } from "../drivers/native-tool-calls.js";
 import { randomUUID } from "node:crypto";
@@ -378,7 +379,11 @@ export function createClaudeRuntime(
       "abort",
       round.abort as EventListener,
     );
-    const content = contentOf(round);
+    const content = contentOf(round).filter(
+      (block) =>
+        block.type !== "tool_call" ||
+        !policyState.get(round)?.dropped.has(block.id),
+    );
     let roundUsage: Usage | undefined;
     const callUsage: CallUsage[] = [];
     for (const msg of round.messages.values()) {
@@ -471,15 +476,76 @@ export function createClaudeRuntime(
 
   const decisions = new WeakMap<Session, NativeToolDecisions>();
   const nativeResults = new NativeResultWaiters();
-  /** Projected native calls already allowed early; the host acknowledges them in its next round. */
+  /**
+   * Projected native calls settled outside the host round: allowed early (the
+   * host acknowledges them in its next round) or denied by the host policy
+   * after the host already had them.
+   */
   const releasedNative = new Set<string>();
+  /**
+   * Per round: projected calls whose host policy decision is pending, and
+   * projected calls the policy denied before the host saw them. Kept with the
+   * round so nothing outlives it.
+   */
+  const policyState = new WeakMap<
+    Round,
+    { awaiting: Set<string>; dropped: Set<string> }
+  >();
+  const policyFor = (round: Round) => {
+    let state = policyState.get(round);
+    if (!state) {
+      state = { awaiting: new Set(), dropped: new Set() };
+      policyState.set(round, state);
+    }
+    return state;
+  };
+  /**
+   * The host policy denied a call the normalizer already showed as a host
+   * call. If the round hasn't been handed to the host yet, the call leaves the
+   * round: Claude keeps the denial in its own history and the round goes on.
+   * If the host already has it, it stays; the driver ignores its result.
+   */
+  const dropProjected = (session: Session, id: string): void => {
+    const round = session.active;
+    if (round) policyFor(round).awaiting.delete(id);
+    if (round && !round.done && round.proposals.has(id)) {
+      round.proposals.delete(id);
+      clearTimeout(session.completedProposals.get(id)?.timer);
+      session.completedProposals.delete(id);
+      policyFor(round).dropped.add(id);
+      nativeResults.forget(id);
+      maybeParked(session, round);
+      return;
+    }
+    // The host already has the call (a later call of a batch whose hook
+    // arrived after the round ended): it is settled natively, not dispatched.
+    if (session.completedProposals.has(id)) {
+      clearTimeout(session.completedProposals.get(id)?.timer);
+      releasedNative.add(id);
+    }
+  };
+  const settlePolicy = (session: Session, id: string): void => {
+    const round = session.active;
+    if (!round) return;
+    policyFor(round).awaiting.delete(id);
+    maybeParked(session, round);
+  };
   const nativeCallsOn = (session: Session) =>
     session.request.settings.nativeToolCalls === "host";
   const decisionsFor = (session: Session): NativeToolDecisions => {
     let pending = decisions.get(session);
     if (!pending) {
-      pending = new NativeToolDecisions(options.nativeToolPolicy, (response) =>
-        track(session, session.driver.answerInteraction(response)),
+      pending = new NativeToolDecisions(
+        options.nativeToolPolicy,
+        (response, request) => {
+          if (
+            response.kind === "tool-use" &&
+            response.decision.behavior === "deny"
+          )
+            dropProjected(session, request.toolUseId);
+          else settlePolicy(session, request.toolUseId);
+          track(session, session.driver.answerInteraction(response));
+        },
       );
       decisions.set(session, pending);
     }
@@ -572,6 +638,11 @@ export function createClaudeRuntime(
     if (round.done || round.proposals.size === 0 || round.messages.size === 0)
       return;
     if (![...round.messages.values()].every((msg) => msg.ended)) return;
+    // A projected call waiting on the host policy may still be denied and
+    // dropped; don't show the batch to the host before it's decided.
+    const awaiting = policyState.get(round)?.awaiting;
+    if (awaiting && [...round.proposals.keys()].some((id) => awaiting.has(id)))
+      return;
     if (
       [...round.proposals.keys()].every((id) =>
         session.completedProposals.has(id),
@@ -731,7 +802,8 @@ export function createClaudeRuntime(
     call: HostToolCall,
     dispatchReady = false,
   ): boolean => {
-    if (round.done) return false;
+    if (round.done || policyState.get(round)?.dropped.has(call.id))
+      return false;
     if (
       !call.id ||
       !(
@@ -1002,8 +1074,10 @@ export function createClaudeRuntime(
         return;
       }
     }
-    if (event.type === "interaction_cancel")
-      decisions.get(session)?.cancel(event.requestId);
+    if (event.type === "interaction_cancel") {
+      const cancelled = decisions.get(session)?.cancel(event.requestId);
+      if (cancelled) dropProjected(session, cancelled.toolUseId);
+    }
     if (event.type === "native_tool_use" && !child && nativeCallsOn(session))
       nativeResults.expect(event.call.id);
     if (event.type === "native_tool_result")
@@ -1030,9 +1104,18 @@ export function createClaudeRuntime(
         return;
       }
       const round = session.active?.request ?? session.request;
-      if (event.request.kind === "tool-use")
+      if (event.request.kind === "tool-use") {
+        if (
+          event.request.owner === "claude" &&
+          projectedNativeName(
+            round.settings,
+            nativeToolCallName(event.request.toolName),
+          )
+        )
+          if (session.active)
+            policyFor(session.active).awaiting.add(event.request.toolUseId);
         decisionsFor(session).start(event.request, round);
-      else
+      } else
         track(
           session,
           session.driver.answerInteraction(permission(event.request, round)),
@@ -1066,8 +1149,9 @@ export function createClaudeRuntime(
           (session.parked.size ||
             [...session.completedProposals.values()].some(
               (proposal) =>
-                !proposal.dispatched ||
-                !session.delivered.has(proposal.call.id),
+                !releasedNative.has(proposal.call.id) &&
+                (!proposal.dispatched ||
+                  !session.delivered.has(proposal.call.id)),
             ))
         ) {
           session.failure = error(
