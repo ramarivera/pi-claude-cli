@@ -64,7 +64,8 @@ jobs:
           const pkg = JSON.parse(readFileSync("package.json", "utf8"));
           const [pack] = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const files = new Set(pack.files.map(({ path }) => path));
-          for (const path of [pkg.main, "README.md", "LICENSE", ...Object.values(pkg.exports)]) {
+          const targets = Object.values(pkg.exports).flatMap((target) => typeof target === "string" ? [target] : Object.values(target));
+          for (const path of [pkg.main, pkg.types, "README.md", "LICENSE", ...targets]) {
             assert(files.has(path.replace(/^\.\//, "")), `Package is missing ${path}`);
           }
           assert(![...files].some(path => /^(tests|node_modules|openspec)\//.test(path) || path.includes("__pycache__") || /\.py[co]$/.test(path)), "Package includes development files");
