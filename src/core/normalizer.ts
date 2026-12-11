@@ -11,6 +11,7 @@ import type {
   UnsequencedClaudeDriverEvent as Event,
   Usage,
 } from "../contracts/index.js";
+import { nativeToolCallName } from "../drivers/native-tool-calls.js";
 
 type RecordValue = Record<string, unknown>;
 interface BlockState {
@@ -389,7 +390,30 @@ export function createClaudeEventNormalizer(
             arguments: input,
           };
         // Names in the host MCP namespace stay host calls even when inactive
-        // or used by a subagent, so they're never reported as native.
+        // or used by a subagent: never projected or reported as native.
+        if (
+          options.nativeToolCalls === "host" &&
+          options.nativeTools?.includes(name) &&
+          !a.parentToolUseId &&
+          !a.agentId &&
+          !name.startsWith(prefix)
+        ) {
+          if (complete && !nativeCalls.has(id)) {
+            nativeCalls.add(id);
+            events.push({
+              type: "native_tool_use",
+              call: { type: "tool_call", id, name, arguments: input },
+              owner: "claude",
+              attribution: { ...a, toolUseId: id },
+            });
+          }
+          return {
+            type: "tool_call",
+            id,
+            name: nativeToolCallName(name),
+            arguments: input,
+          };
+        }
         if (complete && !nativeCalls.has(id) && !name.startsWith(prefix)) {
           nativeCalls.add(id);
           events.push({

@@ -187,6 +187,13 @@ export interface RuntimeSettings {
    * servers, and Claude Code's `plan` permission mode. Default `full`.
    */
   toolMode?: "full" | "read-only";
+  /**
+   * `host`: each of Claude's own main-context tool calls is projected to the
+   * host as a host tool call named `claude_<snake_case name>` and held at
+   * PreToolUse until the host returns that call's result (success allows,
+   * error denies). Implies the PreToolUse hook.
+   */
+  nativeToolCalls?: "host";
   /** "replace" (default) replaces Claude's system prompt; "append-preset" appends to the claude_code preset. */
   systemPromptMode?: SystemPromptMode;
 }
@@ -527,6 +534,10 @@ export interface ClaudeEventNormalizerOptions {
   tools: readonly ToolDefinition[];
   hostMcpServerName: string;
   requestedModel: string;
+  /** Project main-context native tool use as host `tool_call` content. */
+  nativeToolCalls?: "host";
+  /** The native tools eligible for projection (the session's `claudeTools`). */
+  nativeTools?: readonly string[];
 }
 
 /** Shared CLI/SDK envelope translation; owns per-message block reconciliation state. */
@@ -644,6 +655,16 @@ export interface ClaudeRuntime {
   ): Promise<void>;
   close(sessionId: string): Promise<void>;
   closeAll(): Promise<void>;
+  /**
+   * For a projected native call parked at PreToolUse: allow it now and resolve
+   * with Claude's own result, so the host's execution of the projected call
+   * can report the real result. The host still returns that result in its
+   * next round; the driver ignores the duplicate.
+   */
+  releaseNativeToolCall?(
+    toolUseId: string,
+    signal?: AbortSignal,
+  ): Promise<HostToolResult>;
 }
 
 export type NativeToolDecision =

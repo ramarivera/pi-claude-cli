@@ -1,4 +1,6 @@
 import type {
+  HostToolCall,
+  NativeToolDecision,
   DriverSessionRequest,
   InteractionRequest,
   InteractionResponse,
@@ -10,6 +12,7 @@ import {
   nativeToolOwner,
   preToolUseOutput,
 } from "../native-tool-gate.js";
+import { nativeToolCallName } from "../native-tool-calls.js";
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -261,7 +264,10 @@ export class ControlChannel {
     const input = request.input;
     if (
       request.callback_id !== NATIVE_TOOL_GATE_CALLBACK ||
-      !this.session.settings.nativeToolGate ||
+      !(
+        this.session.settings.nativeToolGate ||
+        this.session.settings.nativeToolCalls === "host"
+      ) ||
       !object(input) ||
       input.hook_event_name !== "PreToolUse"
     ) {
@@ -289,6 +295,37 @@ export class ControlChannel {
       );
       return;
     }
+    const subagent = typeof input.agent_id === "string";
+    if (
+      this.projectNativeCall &&
+      this.session.settings.nativeToolCalls === "host" &&
+      !subagent &&
+      this.session.settings.claudeTools.includes(name)
+    ) {
+      const call: HostToolCall = {
+        type: "tool_call",
+        id: toolUseId,
+        name: nativeToolCallName(name),
+        arguments: input.tool_input as JsonObject,
+      };
+      // A configured host policy decides first; only an allowed call reaches
+      // the host's own tool pipeline (see answer()).
+      if (this.session.settings.nativeToolGate)
+        this.projectAfterPolicy.set(id, call);
+      else this.project(id, call);
+      if (!this.session.settings.nativeToolGate) return;
+    } else if (!this.session.settings.nativeToolGate) {
+      void this.reply(id, preToolUseOutput({ behavior: "allow" })).catch(() =>
+        this.fail("Native tool hook write failed"),
+      );
+      return;
+    }
+    if (!this.session.settings.nativeToolGate) {
+      void this.reply(id, preToolUseOutput({ behavior: "allow" })).catch(() =>
+        this.fail("Subagent tool hook write failed"),
+      );
+      return;
+    }
     this.park({
       kind: "tool-use",
       requestId: id,
@@ -297,6 +334,15 @@ export class ControlChannel {
       input: input.tool_input as JsonObject,
       ...nativeToolOwner(input),
     });
+  }
+  /** Set by the driver when native calls are projected to the host. */
+  projectNativeCall?: (call: HostToolCall) => Promise<NativeToolDecision>;
+  /** Hook requests whose policy-allowed call is then projected. */
+  private readonly projectAfterPolicy = new Map<string, HostToolCall>();
+  private project(id: string, call: HostToolCall): void {
+    void this.projectNativeCall!(call)
+      .then((decision) => this.reply(id, preToolUseOutput(decision)))
+      .catch(() => this.fail("Projected tool hook write failed"));
   }
   private park(request: InteractionRequest): void {
     if (this.interactions.size >= 1024)
@@ -324,6 +370,7 @@ export class ControlChannel {
   }
   /** A native call is never left to run because its host decision is missing. */
   private refuse(request: InteractionRequest, reason: string): Promise<void> {
+    this.projectAfterPolicy.delete(request.requestId);
     return request.kind === "tool-use"
       ? this.reply(
           request.requestId,
@@ -374,9 +421,18 @@ export class ControlChannel {
     this.interactions.delete(response.requestId);
     if (response.kind === "unsupported")
       await this.refuse(pending.request, response.error);
-    else if (response.kind === "tool-use")
-      await this.reply(response.requestId, preToolUseOutput(response.decision));
-    else await this.reply(response.requestId, response.decision as JsonObject);
+    else if (response.kind === "tool-use") {
+      const call = this.projectAfterPolicy.get(response.requestId);
+      this.projectAfterPolicy.delete(response.requestId);
+      if (call && response.decision.behavior === "allow")
+        this.project(response.requestId, call);
+      else
+        await this.reply(
+          response.requestId,
+          preToolUseOutput(response.decision),
+        );
+    } else
+      await this.reply(response.requestId, response.decision as JsonObject);
   }
   async cancelInteractions(reason: string): Promise<void> {
     const pending = [...this.interactions];
