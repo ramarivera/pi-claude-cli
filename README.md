@@ -89,6 +89,25 @@ Both entrypoints use the same environment settings. Restart/reload the extension
 
 Login mode rejects inherited API-key, auth-token, endpoint and cloud-provider overrides rather than silently changing authentication or billing. `CLAUDE_CONFIG_DIR` can select the official runtime's existing login configuration. API-key mode requires `ANTHROPIC_API_KEY`; `ANTHROPIC_BASE_URL` is optional in that mode. No token is copied into host auth storage.
 
+### Host decisions for Claude's own tools
+
+An OMP extension that embeds the adapter can decide every native Claude tool call before it runs:
+
+```ts
+registerOmpAdapter(api, {
+  nativeToolPolicy: ({ call, round }) =>
+    call.name === "Bash"
+      ? { behavior: "deny", message: "Commands are off for this task" }
+      : { behavior: "allow" },
+});
+```
+
+Both drivers register a PreToolUse hook only when a policy is given, so the policy sees every call, including reads Claude Code wouldn't ask about. `call` carries the native tool use id, name and input. `owner` is `claude` for the main conversation or `subagent` for a Claude subagent, with `agentId` when Claude Code supplies one. `round` is the current round without credentials. A deny reaches Claude with the host's message. A throw, a missing decision, a timeout (`PI_CLAUDE_TOOL_TIMEOUT_MS`) or a closed session denies. The policy's second argument is an `AbortSignal` that fires when the call stops waiting (deadline, Claude cancelling the hook, or the session closing); a decision that arrives after that is dropped. `round.settings.userMcpServers` keeps server names but replaces header and environment values with `[redacted]`. Calls to host tools (`mcp__host__*`) aren't asked about, since the host runs those itself. `createClaudeRuntime({ driver, nativeToolPolicy })` offers the same option to other embedders.
+
+### Claude's own tool calls in the event stream
+
+Both drivers report each of Claude's own tool calls to the embedding runtime. A `native_tool_use` driver event carries the tool use id, the native name, the complete input and the `owner` (`claude` or `subagent`). It is emitted once, from the assistant message that carries the call. A `native_tool_result` event carries Claude's own result (text and images) and `isError`. Both reach the round's event stream as `driver_event`s. `native_tool_use` covers Claude's own tools and user MCP tools. Names in the host MCP namespace (`mcp__host__*`) are never reported as native, even when inactive or used by a subagent. Subagent calls and results only arrive when the transports receive child messages, which needs `PI_CLAUDE_FORWARD_SUBAGENT_TEXT=1`; that setting is off by default.
+
 ### Read-only turns
 
 An OMP extension that embeds the adapter can mark rounds read-only:
