@@ -67,7 +67,8 @@
     "typecheck:pi": "tsc --noEmit -p tsconfig.pi.json",
     "typecheck:omp": "tsc --noEmit -p tsconfig.omp.json",
     "typecheck:hermes": "tsc --noEmit -p tsconfig.hermes.json",
-    "build:hermes": "node tools/build-hermes-artifact.mjs"
+    "build:hermes": "node tools/build-hermes-artifact.mjs",
+    "build:types": "tsc -p tsconfig.types.json"
   },
   "type": "module",
   "engines": {
@@ -79,19 +80,44 @@
     ]
   },
   "exports": {
-    ".": "./index.ts",
-    "./pi": "./entrypoints/pi.ts",
-    "./omp": "./entrypoints/omp.ts",
-    "./core": "./src/core/index.ts",
-    "./cli": "./src/drivers/cli/index.ts",
-    "./sdk": "./src/drivers/sdk/index.ts",
-    "./contracts": "./src/contracts/index.ts",
-    "./hermes-worker": "./src/adapters/hermes-worker/index.ts"
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./index.ts"
+    },
+    "./pi": {
+      "types": "./types/entrypoints/pi.d.ts",
+      "default": "./entrypoints/pi.ts"
+    },
+    "./omp": {
+      "types": "./types/entrypoints/omp.d.ts",
+      "default": "./entrypoints/omp.ts"
+    },
+    "./core": {
+      "types": "./types/src/core/index.d.ts",
+      "default": "./src/core/index.ts"
+    },
+    "./cli": {
+      "types": "./types/src/drivers/cli/index.d.ts",
+      "default": "./src/drivers/cli/index.ts"
+    },
+    "./sdk": {
+      "types": "./types/src/drivers/sdk/index.d.ts",
+      "default": "./src/drivers/sdk/index.ts"
+    },
+    "./contracts": {
+      "types": "./types/src/contracts/index.d.ts",
+      "default": "./src/contracts/index.ts"
+    },
+    "./hermes-worker": {
+      "types": "./types/src/adapters/hermes-worker/index.d.ts",
+      "default": "./src/adapters/hermes-worker/index.ts"
+    }
   },
   "files": [
     "index.ts",
     "entrypoints",
     "src",
+    "types",
     "hermes",
     "tools",
     "tsconfig.hermes.json",
@@ -115,5 +141,6 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "types": "./types/index.d.ts"
 }

@@ -143,6 +143,8 @@ registerOmpAdapter(api, {
 
 The provider may be async. It is called when a Claude session starts for a host session, and again after any reset (a failed or aborted round, compaction, a tree change). Rounds inside one session reuse that session's credentials, because a running Claude process can't switch them; changing them mid-session would rebuild the session and lose work such as an accepted steering message. A credential lookup counts against OMP's first-event timeout. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
 
+The package ships type declarations for every export path (`types/`), so a host type-checks against them instead of the plugin's `.ts` sources and can use stricter compiler options than this repository does. After changing a public type, run `npm run build:types`; the offline suite fails while `types/` is stale.
+
 ### Claude's own tool calls as OMP tool executions
 
 An OMP extension that embeds the adapter can run Claude's own tool calls through OMP's tool pipeline:

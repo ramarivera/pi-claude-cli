@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "declarationMap": false,
+    "sourceMap": false,
+    "rootDir": ".",
+    "outDir": "types"
+  },
+  "include": ["index.ts", "entrypoints/**/*.ts", "src/**/*.ts"],
+  "exclude": ["tests", "node_modules", "types"]
+}

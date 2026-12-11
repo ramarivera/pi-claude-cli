@@ -10,3 +10,4 @@ package-lock.json
 *.egg-info/
 python/build/
 __pycache__/
+types/
