@@ -13,7 +13,13 @@ import {
   withSignal,
   type OmpSessionState,
 } from "./lifecycle.js";
-import type { ClaudeRuntime, NativeToolPolicy } from "../../contracts/index.js";
+import type {
+  AuthConfig,
+  AuthProvider,
+  AuthRequestContext,
+  ClaudeRuntime,
+  NativeToolPolicy,
+} from "../../contracts/index.js";
 import { payloadForHook, replacePayload, toRequest } from "./request.js";
 import {
   notifyRoundUsage,
@@ -28,8 +34,21 @@ export type {
 } from "./stream.js";
 import { registerNativeTools } from "./native-tools.js";
 
+/** What a host knows when it picks a round's tool mode. */
+export interface ToolModeContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
 export interface OmpAdapterOptions {
   configuration?: RuntimeConfiguration;
+  /**
+   * Picks each round's tool mode. `read-only` limits Claude Code's own tools
+   * to Read, Glob and Grep with its `plan` permission mode. Changing the mode
+   * starts a new Claude session for the next round. Default `full`.
+   */
+  toolMode?: (context: ToolModeContext) => "full" | "read-only";
   /** Replaces the configured runtime; it then owns any native tool policy. */
   runtimeFactory?: (
     configuration: RuntimeConfiguration,
@@ -40,6 +59,12 @@ export interface OmpAdapterOptions {
    */
   nativeToolPolicy?: NativeToolPolicy;
   /**
+   * Supplies credentials when a session starts and after each reset. Without
+   * it the adapter keeps using the configuration's environment credentials,
+   * exactly as before.
+   */
+  auth?: AuthProvider;
+  /**
    * `visible`: each of Claude's own tool calls runs through OMP as the tool
    * `claude_<snake_case name>` (registered here for every enabled native
    * tool), so OMP's approval, vetoes and tool events cover it, and the tool
@@ -48,6 +73,57 @@ export interface OmpAdapterOptions {
   nativeToolCalls?: "visible";
   onRoundUsage?: (report: OmpRoundUsage) => void;
 }
+
+/** A host-supplied credential is checked before any driver sees it. */
+export function validateHostAuth(value: unknown): AuthConfig {
+  const auth =
+    typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
+  if (auth?.mode === "claude-login") return { mode: "claude-login" };
+  if (auth?.mode !== "api-key")
+    throw new Error("Host auth must be claude-login or api-key");
+  if (typeof auth.apiKey !== "string" || auth.apiKey.length === 0)
+    throw new Error("Host api-key auth requires a nonempty key");
+  if (auth.baseUrl === undefined)
+    return { mode: "api-key", apiKey: auth.apiKey };
+  if (
+    typeof auth.baseUrl !== "string" ||
+    !URL.canParse(auth.baseUrl) ||
+    !["http:", "https:"].includes(new URL(auth.baseUrl).protocol)
+  )
+    throw new Error("Host api-key auth base URL must be HTTP or HTTPS");
+  return { mode: "api-key", apiKey: auth.apiKey, baseUrl: auth.baseUrl };
+}
+/**
+ * Asks the host for credentials when a Claude session generation starts and
+ * keeps them for that generation: a resident Claude process can't change its
+ * credentials, so a mid-session change would force a rebuild and lose work
+ * such as an accepted steering message. After any reset (including a failed
+ * round) the next round asks again.
+ */
+async function resolveHostAuth(
+  provider: AuthProvider,
+  state: OmpSessionState,
+  signal: AbortSignal,
+  context: AuthRequestContext,
+): Promise<AuthConfig> {
+  if (state.hostAuth?.generation === state.generation)
+    return state.hostAuth.value;
+  const generation = state.generation;
+  const value = validateHostAuth(
+    await withSignal(Promise.resolve(provider(context)), signal),
+  );
+  if (state.generation === generation) state.hostAuth = { generation, value };
+  return value;
+}
+
+/** A host's tool mode is checked before it can select a session. */
+function hostToolMode(value: unknown): "full" | "read-only" {
+  if (value === "full" || value === "read-only") return value;
+  throw new Error("Host tool mode must be full or read-only");
+}
+
 export function registerOmpAdapter(
   api: ExtensionAPI,
   options: OmpAdapterOptions = {},
@@ -58,7 +134,11 @@ export function registerOmpAdapter(
     Pick<typeof OmpCatalog, "getBundledModels">;
   if (typeof getBundledModels !== "function")
     throw new Error("OMP native extension catalog export is unavailable");
-  const configured = options.configuration ?? readRuntimeConfiguration();
+  const configured =
+    options.configuration ??
+    readRuntimeConfiguration(process.env, {
+      auth: options.auth ? "host" : "environment",
+    });
   const configuration: RuntimeConfiguration =
     options.nativeToolCalls === "visible"
       ? {
@@ -66,6 +146,11 @@ export function registerOmpAdapter(
           settings: { ...configured.settings, nativeToolCalls: "host" },
         }
       : configured;
+  const hostAuth = (
+    state: OmpSessionState,
+    signal: AbortSignal,
+    context: AuthRequestContext,
+  ) => resolveHostAuth(options.auth!, state, signal, context);
   const lifecycle = new OmpLifecycle(() =>
     options.runtimeFactory
       ? options.runtimeFactory(configuration)
@@ -118,19 +203,31 @@ export function registerOmpAdapter(
           state.roundOwner = roundOwner;
           ownsRound = true;
           await state.cleanup;
+          const toolMode = options.toolMode
+            ? hostToolMode(
+                options.toolMode({
+                  sessionId: state.hostSessionId,
+                  cwd: streamOptions.cwd ?? state.cwd,
+                  model: model.id,
+                }),
+              )
+            : undefined;
+          // A mode change ends the resident Claude session first, so the next
+          // session starts from the host transcript (including any accepted
+          // correction) under the new mode instead of failing its resume.
+          if (
+            toolMode !== undefined &&
+            state.toolMode !== undefined &&
+            state.toolMode !== toolMode
+          ) {
+            state.toolMode = undefined;
+            await lifecycle.invalidate(state, "reset");
+          }
+          if (toolMode !== undefined) state.toolMode = toolMode;
           generation = state.generation;
           const signal = lifecycle.bindAbort(state, streamOptions.signal);
           if (signal.aborted)
             throw new Error("OMP provider round was aborted before it started");
-          const request = toRequest(
-            model,
-            context,
-            { ...streamOptions, signal },
-            configuration,
-            { ...state.identity },
-            state.cwd,
-          );
-          roundId = request.roundId;
           const active = state;
           watchdog = nativeWatchdog(state.context, streamOptions, (error) => {
             timeoutError = error;
@@ -139,6 +236,28 @@ export function registerOmpAdapter(
               /* Cleanup is retained in active.cleanup. */
             });
           });
+          const auth = options.auth
+            ? await hostAuth(state, signal, {
+                sessionId: state.hostSessionId,
+                cwd: streamOptions.cwd ?? state.cwd,
+                model: model.id,
+              })
+            : configuration.auth;
+          const request = toRequest(
+            model,
+            context,
+            { ...streamOptions, signal },
+            {
+              ...configuration,
+              auth,
+              ...(toolMode
+                ? { settings: { ...configuration.settings, toolMode } }
+                : {}),
+            },
+            { ...state.identity },
+            state.cwd,
+          );
+          roundId = request.roundId;
           const replacement = await withSignal(
             Promise.resolve(
               streamOptions.onPayload?.(

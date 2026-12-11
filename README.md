@@ -108,6 +108,41 @@ Both drivers register a PreToolUse hook only when a policy is given, so the poli
 
 Both drivers report each of Claude's own tool calls to the embedding runtime. A `native_tool_use` driver event carries the tool use id, the native name, the complete input and the `owner` (`claude` or `subagent`). It is emitted once, from the assistant message that carries the call. A `native_tool_result` event carries Claude's own result (text and images) and `isError`. Both reach the round's event stream as `driver_event`s. `native_tool_use` covers Claude's own tools and user MCP tools. Names in the host MCP namespace (`mcp__host__*`) are never reported as native, even when inactive or used by a subagent. Subagent calls and results only arrive when the transports receive child messages, which needs `PI_CLAUDE_FORWARD_SUBAGENT_TEXT=1`; that setting is off by default.
 
+### Read-only turns
+
+An OMP extension that embeds the adapter can mark rounds read-only:
+
+```ts
+registerOmpAdapter(api, {
+  toolMode: ({ sessionId, cwd, model }) =>
+    planning(sessionId) ? "read-only" : "full",
+});
+```
+
+A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. When the mode changes, the adapter first ends the resident Claude session, so the next session starts from the host transcript (including an accepted live correction) under the new mode. `RuntimeSettings.toolMode` offers the same choice to other embedders.
+
+### Embedding hosts
+
+An OMP extension that embeds the adapter can register it itself and supply credentials when each round runs, instead of through the environment:
+
+```ts
+import {
+  readRuntimeConfiguration,
+  registerOmpAdapter,
+} from "@ramarivera/pi-claude-cli/omp";
+
+registerOmpAdapter(api, {
+  configuration: readRuntimeConfiguration(process.env, { auth: "host" }),
+  auth: ({ sessionId, cwd, model }) => ({
+    mode: "api-key",
+    apiKey: currentKey(),
+    baseUrl: currentEndpoint(),
+  }),
+});
+```
+
+The provider may be async. It is called when a Claude session starts for a host session, and again after any reset (a failed or aborted round, compaction, a tree change). Rounds inside one session reuse that session's credentials, because a running Claude process can't switch them; changing them mid-session would rebuild the session and lose work such as an accepted steering message. A credential lookup counts against OMP's first-event timeout. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
+
 ### Claude's own tool calls as OMP tool executions
 
 An OMP extension that embeds the adapter can run Claude's own tool calls through OMP's tool pipeline:

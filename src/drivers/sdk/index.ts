@@ -267,6 +267,9 @@ class SdkSession implements ClaudeDriverSession {
         ? [...request.settings.settingSources]
         : [],
       tools: [...request.settings.claudeTools],
+      ...(request.settings.toolMode === "read-only"
+        ? { permissionMode: "plan" as const }
+        : {}),
       strictMcpConfig: true,
       mcpServers,
       allowedTools: request.tools.map((tool) => hostToolName(tool.name)),

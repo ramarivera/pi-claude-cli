@@ -130,6 +130,23 @@ export type AuthConfig =
   | { mode: "claude-login" }
   | { mode: "api-key"; apiKey: string; baseUrl?: string };
 
+/** What an embedding host knows when it supplies credentials for a session generation. */
+export interface AuthRequestContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
+/**
+ * Supplies credentials at run time instead of reading them from the
+ * environment when the extension loads. Called when a host session's Claude
+ * session starts and again after it is reset; rounds inside one session reuse
+ * its credentials.
+ */
+export type AuthProvider = (
+  context: AuthRequestContext,
+) => AuthConfig | Promise<AuthConfig>;
+
 export interface UserMcpServer {
   name: string;
   config:
@@ -165,6 +182,11 @@ export interface RuntimeSettings {
    * native tool policy; drivers register a PreToolUse hook only when true.
    */
   nativeToolGate?: boolean;
+  /**
+   * `read-only`: only the enabled Read, Glob and Grep native tools, no user MCP
+   * servers, and Claude Code's `plan` permission mode. Default `full`.
+   */
+  toolMode?: "full" | "read-only";
   /**
    * `host`: each of Claude's own main-context tool calls is projected to the
    * host as a host tool call named `claude_<snake_case name>` and held at
