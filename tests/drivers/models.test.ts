@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +184,33 @@ describe.each(["cli", "sdk"] as const)("listClaudeModels over %s", (driver) => {
     await expect(listClaudeModels(options)).resolves.toHaveLength(2);
     expect(spawned.length).toBe(1);
   });
+});
+
+describe("listClaudeModels with a spawner that forwards the abort signal", () => {
+  it("reports the host's abort and kills a Claude Code that ignores SIGTERM", async () => {
+    let child: ChildProcessWithoutNullStreams | undefined;
+    const spawnProcess: ProcessSpawner = (input) => {
+      child = spawn(input.command, input.args, {
+        cwd: input.cwd,
+        env: input.env,
+        stdio: "pipe",
+        signal: input.signal,
+      });
+      return child;
+    };
+    const controller = new AbortController();
+    const { options, entries } = setup(
+      "cli",
+      { spawnProcess, signal: controller.signal },
+      { PCC_MODELS_MODE: "stubborn" },
+    );
+    const listing = listClaudeModels(options);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    controller.abort(new Error("host stopped"));
+    await expect(listing).rejects.toThrow("host stopped");
+    expect(child!.signalCode).toBe("SIGKILL");
+    expect(entries().map((entry) => entry.event)).toContain("sigterm-ignored");
+  }, 10_000);
 });
 
 describe("listClaudeModels checks before starting Claude Code", () => {

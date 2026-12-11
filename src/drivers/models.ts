@@ -224,8 +224,12 @@ async function cliModels(
     });
   });
   const failed = new Promise<never>((_, reject) =>
-    child.once("error", (error) => {
-      ended = true;
+    child.on("error", (error) => {
+      // A host spawner that forwards the listing's signal reports the abort
+      // as an error; the abort itself supplies the reason, and the process
+      // may still be running.
+      if (error.name === "AbortError") return;
+      if (child.pid === undefined) ended = true;
       reject(new Error(`Claude Code failed to start: ${error.message}`));
     }),
   );
@@ -294,7 +298,16 @@ async function cliModels(
         }),
       ]);
       clearTimeout(timer);
-      if (!closed) child.kill("SIGKILL");
+      if (!closed) {
+        child.kill("SIGKILL");
+        await Promise.race([
+          exited,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 1000);
+          }),
+        ]);
+        clearTimeout(timer);
+      }
     }
   }
 }

@@ -4,7 +4,8 @@
  * model list and records what it was sent. No inference, credentials or network.
  *
  * PCC_MODELS_MODE: `ok` (default), `error` (refuses initialize), `exit`
- * (exits on initialize), `silent` (never answers).
+ * (exits on initialize), `silent` (never answers), `stubborn` (never answers
+ * and ignores SIGTERM and the end of stdin).
  */
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -55,7 +56,7 @@ if (args.includes("--version")) {
       });
       return;
     }
-    if (mode === "silent") return;
+    if (mode === "silent" || mode === "stubborn") return;
     if (mode === "exit") process.exit(7);
     if (mode === "error") {
       send({
@@ -107,8 +108,12 @@ if (args.includes("--version")) {
       },
     });
   });
+  if (mode === "stubborn") {
+    process.on("SIGTERM", () => record({ event: "sigterm-ignored" }));
+    setInterval(() => undefined, 1000);
+  }
   lines.on("close", () => {
     record({ event: "stdin-closed" });
-    process.exit(0);
+    if (mode !== "stubborn") process.exit(0);
   });
 }
