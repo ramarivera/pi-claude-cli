@@ -7,3 +7,4 @@
 - [x] Tests fail before the change; offline proof on OMP 18.20.0 with Claude Code 2.1.332, `sdk` and `cli`, including an OMP veto.
 - [x] README states coverage (main-conversation calls to enabled native tools), the uncovered cases with and without a policy, and the held-call note.
 - [x] Native bookkeeping is dropped when the host acknowledges each call (no growth in a long resident session).
+- [x] A call the host policy denies leaves the round before the host sees it, and the round ends normally. A batch goes to the host only once every decision is in.

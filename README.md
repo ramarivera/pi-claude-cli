@@ -127,6 +127,8 @@ For every enabled native tool (`PI_CLAUDE_INTERNAL_TOOLS`) the adapter registers
 | User MCP tool (`mcp__<server>__*`)          | Runs inside Claude Code with no host decision     | The policy decides                                                          |
 | Tool outside the enabled list               | Claude Code doesn't offer it                      | Claude Code doesn't offer it                                                |
 
+A main-conversation call the policy denies never reaches OMP. It leaves the round, Claude receives the policy's reason, and the round ends normally with Claude's text. An OMP host sees no tool event for it. The runtime's round stream still carries its `native_tool_use`, then a `native_tool_result` with `isError` and the reason. The round goes to OMP only after every policy decision in it is in, so OMP gets only the allowed calls of a batch.
+
 For a say on every call, use both options. The policy covers subagent and user MCP calls, and OMP's pipeline covers the main conversation. To leave main-conversation calls to OMP's pipeline alone, have the policy allow them and decide only the rest, using `owner` and the tool name.
 
 #### A call Claude holds behind an earlier result
