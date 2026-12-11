@@ -8,7 +8,7 @@ import {
 } from "./config.js";
 
 export { readRuntimeConfiguration } from "./config.js";
-export type { RuntimeConfiguration } from "./config.js";
+export type { ConfigurationOptions, RuntimeConfiguration } from "./config.js";
 
 /** Dynamic driver imports keep the Pi CLI entrypoint free of OMP and SDK setup. */
 export async function createConfiguredRuntime(

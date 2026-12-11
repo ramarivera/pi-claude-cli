@@ -121,6 +121,28 @@ registerOmpAdapter(api, {
 
 A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. When the mode changes, the adapter first ends the resident Claude session, so the next session starts from the host transcript (including an accepted live correction) under the new mode. `RuntimeSettings.toolMode` offers the same choice to other embedders.
 
+### Embedding hosts
+
+An OMP extension that embeds the adapter can register it itself and supply credentials when each round runs, instead of through the environment:
+
+```ts
+import {
+  readRuntimeConfiguration,
+  registerOmpAdapter,
+} from "@ramarivera/pi-claude-cli/omp";
+
+registerOmpAdapter(api, {
+  configuration: readRuntimeConfiguration(process.env, { auth: "host" }),
+  auth: ({ sessionId, cwd, model }) => ({
+    mode: "api-key",
+    apiKey: currentKey(),
+    baseUrl: currentEndpoint(),
+  }),
+});
+```
+
+The provider may be async. It is called when a Claude session starts for a host session, and again after any reset (a failed or aborted round, compaction, a tree change). Rounds inside one session reuse that session's credentials, because a running Claude process can't switch them; changing them mid-session would rebuild the session and lose work such as an accepted steering message. A credential lookup counts against OMP's first-event timeout. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
+
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 
 ## Verification

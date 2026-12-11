@@ -4,7 +4,7 @@ An embedding host that lets Claude Code's own tools do the work (`PI_CLAUDE_INTE
 
 This change adds opt-in host controls. Without them, behaviour stays exactly as today.
 
-- Runtime credentials: the OMP adapter accepts an auth provider called on every round; `readRuntimeConfiguration` can skip environment credentials when the host supplies them.
+- Runtime credentials: the OMP adapter accepts an auth provider called when a Claude session starts and again after each reset; `readRuntimeConfiguration` can skip environment credentials when the host supplies them.
 - Native tool decisions: an opt-in host handler decides allow or deny for every native tool call before it runs, on both transports, with the round's context.
 - Native tool visibility: each native call (real name, stable id, input, then its result) reaches the host through its own tool-event stream.
 - Read-only turns: a host-selectable mode that restricts a turn to read-only tools and Claude Code's `plan` permission mode.
