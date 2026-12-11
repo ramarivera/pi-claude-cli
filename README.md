@@ -123,7 +123,7 @@ A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools
 
 ### Embedding hosts
 
-An OMP extension that embeds the adapter can register it itself and supply credentials when each round runs, instead of through the environment:
+An OMP extension that embeds the adapter can register it itself and supply credentials when each Claude session starts, instead of through the environment:
 
 ```ts
 import {
