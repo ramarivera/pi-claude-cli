@@ -168,7 +168,7 @@ describe("current CLI controls (offline bidirectional child double)", () => {
     });
     expect(driver.capabilities).toMatchObject({
       steering: "active-queue",
-      interactions: ["permission", "elicitation"],
+      interactions: ["permission", "elicitation", "tool-use"],
       supportedDialogKinds: [],
     });
   });

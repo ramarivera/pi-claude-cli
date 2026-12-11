@@ -27,7 +27,10 @@ vi.mock("@oh-my-pi/pi-ai", async () => {
   };
 });
 vi.mock("@oh-my-pi/pi-coding-agent", () => ({ VERSION: "18.8.6" }));
-import { registerOmpAdapter } from "../../../src/adapters/omp/index.js";
+import {
+  registerOmpAdapter,
+  type OmpRoundUsage,
+} from "../../../src/adapters/omp/index.js";
 import { OmpLifecycle } from "../../../src/adapters/omp/lifecycle.js";
 
 const model = {
@@ -73,6 +76,7 @@ function setup(
       content: [{ type: "text", text: "done" }],
     };
   },
+  extraOptions: { onRoundUsage?: (report: OmpRoundUsage) => void } = {},
 ) {
   const handlers = new Map<string, Handler>();
   let provider: ProviderConfig | undefined;
@@ -100,6 +104,7 @@ function setup(
   registerOmpAdapter(api, {
     configuration: readRuntimeConfiguration({}),
     runtimeFactory: factory,
+    ...extraOptions,
   });
   if (!provider?.streamSimple) throw new Error("Missing provider");
   const stream = provider.streamSimple;
@@ -375,6 +380,37 @@ describe("native OMP lifecycle", () => {
     await flush();
     expect(host.requests).toHaveLength(0);
     expect(host.runtime.closeAll).toHaveBeenCalledOnce();
+  });
+  it("reports usage with reason aborted when cancelled while runtime initialization is pending", async () => {
+    const reports: OmpRoundUsage[] = [];
+    const host = setup(undefined, {
+      onRoundUsage: (report) => reports.push(report),
+    });
+    let resolve!: (runtime: ClaudeRuntime) => void;
+    host.factory.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const ctx = context();
+    await host.emit("session_start", ctx);
+    const controller = new AbortController();
+    const pending = host.stream(model, prompt, { signal: controller.signal });
+    await flush();
+    controller.abort();
+    expect((await pending.result()).stopReason).toBe("aborted");
+    expect(reports).toEqual([
+      expect.objectContaining({
+        roundId: expect.any(String),
+        reason: "aborted",
+        model: model.id,
+        costKnown: false,
+      }),
+    ]);
+    expect(reports[0].roundId.length).toBeGreaterThan(0);
+    await host.emit("session_shutdown", ctx);
+    resolve(host.runtime);
+    await flush();
   });
   it("reports abort cleanup failures through native logger and notifications", async () => {
     const host = setup(async function* (request) {

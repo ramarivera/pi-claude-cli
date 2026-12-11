@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PassThrough } from "node:stream";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
   ClaudeDriverSession,
   ClaudeEventNormalizerFactory,
   DriverSessionRequest,
+  SpawnProcessOptions,
+  SpawnedProcessHandle,
   UnsequencedClaudeDriverEvent,
 } from "../../../src/contracts/index.js";
 import {
@@ -873,4 +876,167 @@ it("admits active queued input after an original result and reactivates boundary
   });
   await session.close();
   expect(await idle).toMatchObject({ done: true });
+});
+
+describe("custom process spawner", () => {
+  it("omits spawnClaudeCodeProcess by default and passes spawnProcess through when configured", async () => {
+    const defaultTransport = transport();
+    await open(defaultTransport, request());
+    expect(defaultTransport.options.spawnClaudeCodeProcess).toBeUndefined();
+
+    const received: SpawnProcessOptions[] = [];
+    const fakeHandle: SpawnedProcessHandle = {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      killed: false,
+      exitCode: null,
+      kill: vi.fn(() => true),
+      on: vi.fn(),
+      once: vi.fn(),
+      off: vi.fn(),
+    };
+    const spawnProcess = vi.fn((spawnOptions: SpawnProcessOptions) => {
+      received.push(spawnOptions);
+      return fakeHandle;
+    });
+    const customTransport = transport();
+    const session = await createSdkDriver({
+      query: customTransport.query,
+      environment: cleanEnvironment,
+      executable: "/tmp/official-claude",
+      normalizerFactory,
+      shutdownTimeoutMs: 30,
+      spawnProcess,
+    }).openSession(request());
+    sessions.push(session);
+
+    expect(typeof customTransport.options.spawnClaudeCodeProcess).toBe(
+      "function",
+    );
+    const controller = new AbortController();
+    const sample = {
+      command: "/tmp/official-claude",
+      args: ["--output-format", "stream-json"],
+      cwd: "/tmp/sandbox",
+      env: { CLAUDE_CONFIG_DIR: "/tmp/offline-login-selection" },
+      signal: controller.signal,
+    };
+    const handle = customTransport.options.spawnClaudeCodeProcess!(sample);
+    expect(handle).toBe(fakeHandle);
+    expect(received).toEqual([sample]);
+  });
+});
+
+describe("SDK system prompt preset append mode", () => {
+  it("appends to the claude_code preset when systemPromptMode is append-preset and keeps replace default", async () => {
+    const appendTransport = transport();
+    const appendReq = request();
+    appendReq.systemPrompt = "Host-specific instructions";
+    appendReq.settings.systemPromptMode = "append-preset";
+    const appendSession = await createSdkDriver({
+      query: appendTransport.query,
+      environment: cleanEnvironment,
+      normalizerFactory,
+    }).openSession(appendReq);
+    sessions.push(appendSession);
+    expect(appendTransport.options.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: expect.stringContaining("Host-specific instructions"),
+    });
+
+    const bareTransport = transport();
+    const bareReq = request();
+    bareReq.systemPrompt = "";
+    bareReq.tools = [];
+    bareReq.settings.systemPromptMode = "append-preset";
+    const bareSession = await createSdkDriver({
+      query: bareTransport.query,
+      environment: cleanEnvironment,
+      normalizerFactory,
+    }).openSession(bareReq);
+    sessions.push(bareSession);
+    expect(bareTransport.options.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+    });
+
+    const defaultTransport = transport();
+    const defaultSession = await createSdkDriver({
+      query: defaultTransport.query,
+      environment: cleanEnvironment,
+      normalizerFactory,
+    }).openSession(request());
+    sessions.push(defaultSession);
+    expect(typeof defaultTransport.options.systemPrompt).toBe("string");
+  });
+});
+
+describe("SDK environment allowlist (inheritEnvironment)", () => {
+  it("excludes process.env when inheritEnvironment is false and preserves default inheritance otherwise", async () => {
+    const priorMarker = process.env.PCC_INHERITED_HOST_MARKER;
+    const priorToken = process.env.ANTHROPIC_AUTH_TOKEN;
+    process.env.PCC_INHERITED_HOST_MARKER = "parent-secret-marker";
+    process.env.ANTHROPIC_AUTH_TOKEN = "parent-auth-token";
+    try {
+      const isolated = transport();
+      const loginReq = request();
+      const isolatedSession = await createSdkDriver({
+        query: isolated.query,
+        normalizerFactory,
+        inheritEnvironment: false,
+        environment: {
+          ALLOWED_HOST_VAR: "allowed-value",
+          OMITTED_VAR: undefined,
+        },
+      }).openSession(loginReq);
+      sessions.push(isolatedSession);
+      expect(isolated.options.env?.ALLOWED_HOST_VAR).toBe("allowed-value");
+      expect(isolated.options.env?.PCC_INHERITED_HOST_MARKER).toBeUndefined();
+      expect(isolated.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect("OMITTED_VAR" in (isolated.options.env ?? {})).toBe(false);
+
+      const apiKeyTransport = transport();
+      const apiKeyReq = request();
+      apiKeyReq.auth = {
+        mode: "api-key",
+        apiKey: "explicit-dummy-key",
+        baseUrl: "http://127.0.0.1:1",
+      };
+      const apiKeySession = await createSdkDriver({
+        query: apiKeyTransport.query,
+        normalizerFactory,
+        inheritEnvironment: false,
+        environment: { ALLOWED_HOST_VAR: "api-ok" },
+      }).openSession(apiKeyReq);
+      sessions.push(apiKeySession);
+      expect(apiKeyTransport.options.env?.ALLOWED_HOST_VAR).toBe("api-ok");
+      expect(apiKeyTransport.options.env?.ANTHROPIC_API_KEY).toBe(
+        "explicit-dummy-key",
+      );
+      expect(apiKeyTransport.options.env?.ANTHROPIC_BASE_URL).toBe(
+        "http://127.0.0.1:1",
+      );
+      expect(
+        apiKeyTransport.options.env?.PCC_INHERITED_HOST_MARKER,
+      ).toBeUndefined();
+
+      const inherited = transport();
+      const inheritedSession = await createSdkDriver({
+        query: inherited.query,
+        normalizerFactory,
+        environment: { ANTHROPIC_AUTH_TOKEN: undefined },
+      }).openSession(request());
+      sessions.push(inheritedSession);
+      expect(inherited.options.env?.PCC_INHERITED_HOST_MARKER).toBe(
+        "parent-secret-marker",
+      );
+    } finally {
+      if (priorMarker === undefined)
+        delete process.env.PCC_INHERITED_HOST_MARKER;
+      else process.env.PCC_INHERITED_HOST_MARKER = priorMarker;
+      if (priorToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+      else process.env.ANTHROPIC_AUTH_TOKEN = priorToken;
+    }
+  });
 });

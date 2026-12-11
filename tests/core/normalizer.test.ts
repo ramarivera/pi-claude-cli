@@ -1045,4 +1045,84 @@ describe("shared Claude normalizer (offline)", () => {
       },
     });
   });
+
+  it("preserves cache_creation 5m/1h buckets when present, omits when absent, and reports message_start usage", () => {
+    const n = make();
+    const started = n.normalize({
+      type: "stream_event",
+      event: {
+        type: "message_start",
+        message: {
+          id: "m-cache",
+          model: "claude-sonnet-4-6",
+          usage: {
+            input_tokens: 55,
+            output_tokens: 1,
+            cache_read_input_tokens: 10,
+            cache_creation_input_tokens: 35,
+            cache_creation: {
+              ephemeral_5m_input_tokens: 20,
+              ephemeral_1h_input_tokens: 15,
+            },
+          },
+        },
+      },
+    });
+    expect(started[0]).toMatchObject({
+      type: "message_start",
+      messageId: "m-cache",
+      model: "claude-sonnet-4-6",
+      usage: {
+        inputTokens: 55,
+        outputTokens: 1,
+        cacheReadTokens: 10,
+        cacheWriteTokens: 35,
+        cacheCreationEphemeral5mInputTokens: 20,
+        cacheCreationEphemeral1hInputTokens: 15,
+      },
+    });
+    n.normalize({
+      type: "stream_event",
+      event: {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens: 12 },
+      },
+    });
+    const ended = n.normalize({
+      type: "stream_event",
+      event: { type: "message_stop" },
+    });
+    expect(ended[0]).toMatchObject({
+      type: "message_end",
+      messageId: "m-cache",
+      usage: {
+        inputTokens: 55,
+        outputTokens: 12,
+        cacheReadTokens: 10,
+        cacheWriteTokens: 35,
+        cacheCreationEphemeral5mInputTokens: 20,
+        cacheCreationEphemeral1hInputTokens: 15,
+      },
+    });
+
+    const plain = make().normalize(
+      result({
+        usage: { input_tokens: 10, output_tokens: 4 },
+      }),
+    );
+    expect(plain[0]).toMatchObject({
+      type: "turn_end",
+      usage: { inputTokens: 10, outputTokens: 4 },
+    });
+    if (plain[0]?.type === "turn_end") {
+      expect(
+        plain[0].usage?.cacheCreationEphemeral5mInputTokens,
+      ).toBeUndefined();
+      expect(
+        plain[0].usage?.cacheCreationEphemeral1hInputTokens,
+      ).toBeUndefined();
+      expect(plain[0].usage?.costUsd).toBeUndefined();
+    }
+  });
 });

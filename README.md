@@ -7,8 +7,8 @@ Select the `pi-claude-cli` provider in the host's model picker. CLI is the defau
 ## Install the release
 
 ```text
-pi install npm:@ramarivera/pi-claude-cli@0.5.1
-omp plugin install @ramarivera/pi-claude-cli@0.5.1
+pi install npm:@ramarivera/pi-claude-cli@0.6.0
+omp plugin install @ramarivera/pi-claude-cli@0.6.0
 ```
 
 Authenticate with `claude auth login`, restart your host, and select a `pi-claude-cli/...` model. The npm package name is scoped; the provider ID stays `pi-claude-cli`. See [release instructions](docs/releasing.md) and [supported versions](docs/compatibility.md).
@@ -37,7 +37,7 @@ The package manifest exposes `pi.extensions` and `omp.extensions` for each host'
 For the published Python distribution, install into the interpreter that runs Hermes, then explicitly download and verify its worker before model calls:
 
 ```nu
-python -m pip install hermes-claude-bridge==0.5.1
+python -m pip install hermes-claude-bridge==0.6.0
 hermes-claude-bridge setup
 hermes-claude-bridge status
 hermes plugins enable pi-claude-cli
@@ -88,6 +88,102 @@ Both entrypoints use the same environment settings. Restart/reload the extension
 | `PI_CLAUDE_FORWARD_SUBAGENT_TEXT` | `0`            | Set `1` to forward attributed Claude subagent text                                                       |
 
 Login mode rejects inherited API-key, auth-token, endpoint and cloud-provider overrides rather than silently changing authentication or billing. `CLAUDE_CONFIG_DIR` can select the official runtime's existing login configuration. API-key mode requires `ANTHROPIC_API_KEY`; `ANTHROPIC_BASE_URL` is optional in that mode. No token is copied into host auth storage.
+
+### Host decisions for Claude's own tools
+
+An OMP extension that embeds the adapter can decide every native Claude tool call before it runs:
+
+```ts
+registerOmpAdapter(api, {
+  nativeToolPolicy: ({ call, round }) =>
+    call.name === "Bash"
+      ? { behavior: "deny", message: "Commands are off for this task" }
+      : { behavior: "allow" },
+});
+```
+
+Both drivers register a PreToolUse hook only when a policy is given, so the policy sees every call, including reads Claude Code wouldn't ask about. `call` carries the native tool use id, name and input. `owner` is `claude` for the main conversation or `subagent` for a Claude subagent, with `agentId` when Claude Code supplies one. `round` is the current round without credentials. A deny reaches Claude with the host's message. A throw, a missing decision, a timeout (`PI_CLAUDE_TOOL_TIMEOUT_MS`) or a closed session denies. The policy's second argument is an `AbortSignal` that fires when the call stops waiting (deadline, Claude cancelling the hook, or the session closing); a decision that arrives after that is dropped. `round.settings.userMcpServers` keeps server names but replaces header and environment values with `[redacted]`. Calls to host tools (`mcp__host__*`) aren't asked about, since the host runs those itself. `createClaudeRuntime({ driver, nativeToolPolicy })` offers the same option to other embedders.
+
+### Claude's own tool calls in the event stream
+
+Both drivers report each of Claude's own tool calls to the embedding runtime. A `native_tool_use` driver event carries the tool use id, the native name, the complete input and the `owner` (`claude` or `subagent`). It is emitted once, from the assistant message that carries the call. A `native_tool_result` event carries Claude's own result (text and images) and `isError`. Both reach the round's event stream as `driver_event`s. `native_tool_use` covers Claude's own tools and user MCP tools. Names in the host MCP namespace (`mcp__host__*`) are never reported as native, even when inactive or used by a subagent. Subagent calls and results only arrive when the transports receive child messages, which needs `PI_CLAUDE_FORWARD_SUBAGENT_TEXT=1`; that setting is off by default.
+
+### Read-only turns
+
+An OMP extension that embeds the adapter can mark rounds read-only:
+
+```ts
+registerOmpAdapter(api, {
+  toolMode: ({ sessionId, cwd, model }) =>
+    planning(sessionId) ? "read-only" : "full",
+});
+```
+
+A read-only round offers Claude only the enabled `Read`, `Glob` and `Grep` tools, drops user MCP servers, and starts Claude Code in its `plan` permission mode on both drivers, so Claude can't edit files, run commands or start background work. Any other permission request is denied. Host tools are unaffected. The callback is synchronous and runs for every round. When the mode changes, the adapter first ends the resident Claude session, so the next session starts from the host transcript (including an accepted live correction) under the new mode. `RuntimeSettings.toolMode` offers the same choice to other embedders.
+
+### Embedding hosts
+
+An OMP extension that embeds the adapter can register it itself and supply credentials when each Claude session starts, instead of through the environment:
+
+```ts
+import {
+  readRuntimeConfiguration,
+  registerOmpAdapter,
+} from "@ramarivera/pi-claude-cli/omp";
+
+registerOmpAdapter(api, {
+  configuration: readRuntimeConfiguration(process.env, { auth: "host" }),
+  auth: ({ sessionId, cwd, model }) => ({
+    mode: "api-key",
+    apiKey: currentKey(),
+    baseUrl: currentEndpoint(),
+  }),
+});
+```
+
+The provider may be async. It is called when a Claude session starts for a host session, and again after any reset (a failed or aborted round, compaction, a tree change). Rounds inside one session reuse that session's credentials, because a running Claude process can't switch them; changing them mid-session would rebuild the session and lose work such as an accepted steering message. A credential lookup counts against OMP's first-event timeout. In `auth: "host"` mode `PI_CLAUDE_AUTH`, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` aren't read. The adapter validates the result before any driver sees it (`claude-login`, or `api-key` with a nonempty key and an optional HTTP(S) base URL); an invalid credential fails the round with a readable error.
+
+To show which models the installed Claude Code offers, without sending a prompt:
+
+```ts
+import { listClaudeModels } from "@ramarivera/pi-claude-cli/omp";
+
+const models = await listClaudeModels({
+  auth: { mode: "claude-login" },
+  driver: "sdk", // or "cli"
+  signal,
+});
+// [{ id: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus", effortLevels: ["low", ...] }, ...]
+```
+
+Claude Code starts with the same credential and environment rules as a session, answers its `initialize` request with the model list, and is closed; no model call is made. The list comes from the installed Claude Code and the settings it reads, so pass the same `settingSources` your sessions use. It doesn't check that the account can use each model. The default timeout is 15 seconds.
+
+### Claude's own tool calls as OMP tool executions
+
+An OMP extension that embeds the adapter can run Claude's own tool calls through OMP's tool pipeline:
+
+```ts
+registerOmpAdapter(api, { nativeToolCalls: "visible" });
+```
+
+For every enabled native tool (`PI_CLAUDE_INTERNAL_TOOLS`) the adapter registers an OMP tool named `claude_` plus the snake-case native name (`claude_bash`, `claude_read`, `claude_notebook_edit`). The approval tier is `read` for Read, Glob and Grep, `write` for Edit, Write and NotebookEdit, and `exec` for everything else. When Claude calls one of its own tools, the round ends with that OMP tool call, carrying Claude's tool use id and input. Claude's PreToolUse hook holds the native call. OMP then runs the call through its normal pipeline (approval, extension `tool_call` vetoes, `tool_execution_start`/`tool_execution_end`). Running it allows the native call, waits for Claude's own result and returns it as the tool result. If OMP blocks the call, its error result denies the native call with that text. The next round continues the same Claude turn. A deactivated `claude_<name>` tool turns that native tool off for the round.
+
+#### Which calls `visible` covers
+
+| Call                                        | With `visible` alone                              | With `visible` and a `nativeToolPolicy`                                     |
+| ------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------- |
+| Main conversation, tool in the enabled list | OMP runs `claude_<name>` and its pipeline decides | The policy decides first. An allowed call then goes through OMP's pipeline. |
+| Subagent call                               | Runs inside Claude Code with no host decision     | The policy decides (`owner: "subagent"`, with `agentId`)                    |
+| User MCP tool (`mcp__<server>__*`)          | Runs inside Claude Code with no host decision     | The policy decides                                                          |
+| Tool outside the enabled list               | Claude Code doesn't offer it                      | Claude Code doesn't offer it                                                |
+
+A main-conversation call the policy denies never reaches OMP. It leaves the round, Claude receives the policy's reason, and the round ends normally with Claude's text. An OMP host sees no tool event for it. The runtime's round stream still carries its `native_tool_use`, then a `native_tool_result` with `isError` and the reason. The round goes to OMP only after every policy decision in it is in, so OMP gets only the allowed calls of a batch.
+
+For a say on every call, use both options. The policy covers subagent and user MCP calls, and OMP's pipeline covers the main conversation. To leave main-conversation calls to OMP's pipeline alone, have the policy allow them and decide only the rest, using `owner` and the tool name.
+
+#### A call Claude holds behind an earlier result
+
+Claude can run a batch one call at a time. Sometimes a later call's hook doesn't arrive until an earlier host tool's result does, and OMP only sends that result in its next round. When OMP runs such a `claude_<name>` tool and the hook hasn't arrived within 2 seconds, the tool returns a note ("Allowed. Claude runs this call after the earlier calls in its batch…") instead of Claude's output. The call is then allowed when OMP's next round delivers that note, and it is never denied for this reason. In this case only, OMP's `tool_execution_end` doesn't carry Claude's real result. Claude still uses its real result, and the result is still reported as a `native_tool_result` driver event on the runtime's round stream. The OMP adapter doesn't forward that event to OMP's RPC stream or to `pi.events`.
 
 User MCP configuration accepts explicit stdio (`command`, `args`, `env`) or HTTP/SSE (`type`, `url`, `headers`) servers. `host` is reserved. Host settings and implicit user MCP discovery are disabled by default.
 

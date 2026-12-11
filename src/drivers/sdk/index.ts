@@ -23,6 +23,8 @@ import { sdkEnvironment } from "./auth.js";
 import { AsyncQueue, withinDeadline } from "./queue.js";
 import { HostMcpBridge, HOST_MCP_NAME } from "./host-mcp.js";
 import { jsonObject } from "./json.js";
+import { ProjectedNativeCalls } from "../native-tool-calls.js";
+import { nativeToolHook } from "./native-tool-hook.js";
 import { sdkError } from "./diagnostics.js";
 import { PromptReceipts } from "../prompt-receipts.js";
 import { hostToolName, hostToolSystemPrompt } from "../host-tool-prompt.js";
@@ -56,7 +58,7 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
       structuredToolResults: true,
       images: true,
       steering: "active-queue",
-      interactions: ["permission", "elicitation"],
+      interactions: ["permission", "elicitation", "tool-use"],
       supportedDialogKinds: [],
       forwardSubagentText: true,
     },
@@ -67,7 +69,11 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
           request.settings.maxOutputTokens <= 0)
       )
         throw new Error("maxOutputTokens must be a positive integer");
-      const env = sdkEnvironment(request.auth, options.environment);
+      const env = sdkEnvironment(
+        request.auth,
+        options.environment,
+        options.inheritEnvironment,
+      );
       if (request.settings.effort !== undefined)
         env.CLAUDE_CODE_EFFORT_LEVEL = request.settings.effort;
       env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(
@@ -86,6 +92,12 @@ export function createSdkDriver(options: SdkDriverOptions = {}): ClaudeDriver {
         tools: request.tools,
         hostMcpServerName: "host",
         requestedModel: request.model,
+        ...(request.settings.nativeToolCalls === "host"
+          ? {
+              nativeToolCalls: "host" as const,
+              nativeTools: request.settings.claudeTools,
+            }
+          : {}),
       });
       const query =
         options.query ?? (await (options.loadSdk ?? loadOfficialSdk)()).query;
@@ -107,7 +119,7 @@ interface QueuedPrompt {
   reject(error: Error): void;
 }
 interface PendingInteraction {
-  kind: "permission" | "elicitation";
+  kind: "permission" | "elicitation" | "tool-use";
   settle(response: InteractionResponse): void;
   cancel(): void;
 }
@@ -132,6 +144,7 @@ class SdkSession implements ClaudeDriverSession {
   private query!: SdkQuery;
   private pump: Promise<void> = Promise.resolve();
   private readonly hostMcp: HostMcpBridge;
+  private readonly projected = new ProjectedNativeCalls();
   private sequence = 0;
   private turnId?: string;
   private claudeSessionId?: string;
@@ -194,11 +207,25 @@ class SdkSession implements ClaudeDriverSession {
               headers: config.headers ? { ...config.headers } : undefined,
             };
     }
+    const promptText = hostToolSystemPrompt(request);
     const sdkOptions: Options = {
       cwd: request.identity.cwd,
       model: request.model,
-      systemPrompt: hostToolSystemPrompt(request),
+      systemPrompt:
+        request.settings.systemPromptMode === "append-preset"
+          ? {
+              type: "preset",
+              preset: "claude_code",
+              ...(promptText ? { append: promptText } : {}),
+            }
+          : promptText,
       pathToClaudeCodeExecutable: options.executable,
+      ...(options.spawnProcess
+        ? {
+            spawnClaudeCodeProcess: (spawnOptions) =>
+              options.spawnProcess!(spawnOptions),
+          }
+        : {}),
       env: {
         ...this.env,
         MCP_TOOL_TIMEOUT: String(request.settings.toolResultTimeoutMs),
@@ -209,11 +236,40 @@ class SdkSession implements ClaudeDriverSession {
       maxBudgetUsd: request.settings.maxBudgetUsd,
       includePartialMessages: true,
       includeHookEvents: true,
+      ...(request.settings.nativeToolGate ||
+      request.settings.nativeToolCalls === "host"
+        ? {
+            hooks: {
+              PreToolUse: [
+                {
+                  hooks: [
+                    (input, toolUseId, context) =>
+                      nativeToolHook(
+                        {
+                          request: this.request,
+                          projected: this.projected,
+                          emit: (call) =>
+                            this.emit({ type: "host_tool_request", call }),
+                          park: (...args) => this.parkInteraction(...args),
+                        },
+                        input,
+                        toolUseId,
+                        context.signal,
+                      ),
+                  ],
+                },
+              ],
+            },
+          }
+        : {}),
       forwardSubagentText: request.settings.forwardSubagentText,
       settingSources: request.settings.settingSources
         ? [...request.settings.settingSources]
         : [],
       tools: [...request.settings.claudeTools],
+      ...(request.settings.toolMode === "read-only"
+        ? { permissionMode: "plan" as const }
+        : {}),
       strictMcpConfig: true,
       mcpServers,
       allowedTools: request.tools.map((tool) => hostToolName(tool.name)),
@@ -395,7 +451,9 @@ class SdkSession implements ClaudeDriverSession {
 
   async deliverToolResults(results: readonly HostToolResult[]): Promise<void> {
     if (this.closed) throw new Error("SDK session is closed");
-    this.hostMcp.deliver(results);
+    this.hostMcp.deliver(
+      results.filter((result) => !this.projected.deliver(result)),
+    );
   }
 
   async answerInteraction(response: InteractionResponse): Promise<void> {
@@ -595,6 +653,7 @@ class SdkSession implements ClaudeDriverSession {
   }
 
   async interrupt(): Promise<void> {
+    this.projected.closeAll("Host interrupted");
     this.drain(false);
     if (this.closed) return;
     try {
@@ -605,6 +664,7 @@ class SdkSession implements ClaudeDriverSession {
   }
 
   close(): Promise<void> {
+    this.projected.closeAll("Host session closed");
     this.closing ??= this.closeOwned();
     return this.closing;
   }

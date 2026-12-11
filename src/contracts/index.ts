@@ -1,3 +1,5 @@
+import type { Readable, Writable } from "node:stream";
+
 /** The two hosts and two transports share only this versioned, data-only seam. */
 export const CONTRACT_VERSION = 1 as const;
 
@@ -11,6 +13,7 @@ export type JsonValue =
 export type JsonObject = { [key: string]: JsonValue };
 export type DriverKind = "cli" | "sdk";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type SystemPromptMode = "replace" | "append-preset";
 
 export interface TextContent {
   type: "text";
@@ -127,6 +130,23 @@ export type AuthConfig =
   | { mode: "claude-login" }
   | { mode: "api-key"; apiKey: string; baseUrl?: string };
 
+/** What an embedding host knows when it supplies credentials for a session generation. */
+export interface AuthRequestContext {
+  sessionId: string;
+  cwd: string;
+  model: string;
+}
+
+/**
+ * Supplies credentials at run time instead of reading them from the
+ * environment when the extension loads. Called when a host session's Claude
+ * session starts and again after it is reset; rounds inside one session reuse
+ * its credentials.
+ */
+export type AuthProvider = (
+  context: AuthRequestContext,
+) => AuthConfig | Promise<AuthConfig>;
+
 export interface UserMcpServer {
   name: string;
   config:
@@ -156,6 +176,26 @@ export interface RuntimeSettings {
   userMcpServers: readonly UserMcpServer[];
   forwardSubagentText?: boolean;
   settingSources?: readonly ("user" | "project" | "local")[];
+  /**
+   * Ask the host, through a `tool-use` interaction, before every native
+   * (non-host) tool call runs. Set by the runtime when the host supplies a
+   * native tool policy; drivers register a PreToolUse hook only when true.
+   */
+  nativeToolGate?: boolean;
+  /**
+   * `read-only`: only the enabled Read, Glob and Grep native tools, no user MCP
+   * servers, and Claude Code's `plan` permission mode. Default `full`.
+   */
+  toolMode?: "full" | "read-only";
+  /**
+   * `host`: each of Claude's own main-context tool calls is projected to the
+   * host as a host tool call named `claude_<snake_case name>` and held at
+   * PreToolUse until the host returns that call's result (success allows,
+   * error denies). Implies the PreToolUse hook.
+   */
+  nativeToolCalls?: "host";
+  /** "replace" (default) replaces Claude's system prompt; "append-preset" appends to the claude_code preset. */
+  systemPromptMode?: SystemPromptMode;
 }
 
 export interface ActiveSteeringClaim {
@@ -208,7 +248,12 @@ export interface DriverCapabilities {
   structuredToolResults: boolean;
   images: boolean;
   steering: "unsupported" | "tool-boundary" | "active-queue" | "live";
-  interactions: readonly ("permission" | "elicitation" | "dialog")[];
+  interactions: readonly (
+    | "permission"
+    | "elicitation"
+    | "dialog"
+    | "tool-use"
+  )[];
   supportedDialogKinds: readonly string[];
   forwardSubagentText: boolean;
 }
@@ -272,9 +317,17 @@ export interface Usage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  cacheCreationEphemeral5mInputTokens?: number;
+  cacheCreationEphemeral1hInputTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
   modelUsage?: JsonObject;
+}
+
+export interface CallUsage {
+  messageId: string;
+  model?: string;
+  usage: Usage;
 }
 
 export interface RuntimeError {
@@ -298,6 +351,18 @@ export interface RuntimeError {
 }
 
 export type InteractionRequest =
+  | {
+      /** A native tool call about to run; the host allows or denies it. */
+      kind: "tool-use";
+      requestId: string;
+      toolUseId: string;
+      toolName: string;
+      input: JsonObject;
+      /** Who made the call: the main conversation or a subagent. */
+      owner: NativeToolOwner;
+      /** The subagent's id, when Claude Code supplies one. */
+      agentId?: string;
+    }
   | {
       kind: "permission";
       requestId: string;
@@ -325,6 +390,11 @@ export type InteractionRequest =
     };
 
 export type InteractionResponse =
+  | {
+      kind: "tool-use";
+      requestId: string;
+      decision: NativeToolDecision;
+    }
   | {
       kind: "permission";
       requestId: string;
@@ -360,7 +430,7 @@ export type DriverEventPayload =
       mcpServers: readonly { name: string; status: string; source?: string }[];
       authSource?: string;
     }
-  | { type: "message_start"; messageId: string; model?: string }
+  | { type: "message_start"; messageId: string; model?: string; usage?: Usage }
   | {
       type: "content_start";
       messageId: string;
@@ -398,6 +468,24 @@ export type DriverEventPayload =
       /** Emitted when MCP tools/call actually parks, never inferred from ordering. */
       call: HostToolCall;
     }
+  | {
+      /**
+       * A complete `tool_use` block outside the host MCP namespace (Claude's
+       * own tools and user MCP tools), from the assistant message that
+       * carries it. The host doesn't run it. Subagent calls are included;
+       * transports receive them only with subagent text forwarding on.
+       */
+      type: "native_tool_use";
+      call: HostToolCall;
+      owner: "claude" | "subagent";
+    }
+  | {
+      /** Claude's own result for a `native_tool_use` call. */
+      type: "native_tool_result";
+      toolUseId: string;
+      content: readonly ToolResultContent[];
+      isError: boolean;
+    }
   | { type: "interaction_request"; request: InteractionRequest }
   | { type: "interaction_cancel"; requestId: string }
   | {
@@ -427,6 +515,7 @@ export type DriverEventPayload =
       resultText?: string;
       model?: string;
       usage?: Usage;
+      callUsage?: readonly CallUsage[];
       error?: RuntimeError;
     }
   | { type: "session_error"; error: RuntimeError }
@@ -445,6 +534,10 @@ export interface ClaudeEventNormalizerOptions {
   tools: readonly ToolDefinition[];
   hostMcpServerName: string;
   requestedModel: string;
+  /** Project main-context native tool use as host `tool_call` content. */
+  nativeToolCalls?: "host";
+  /** The native tools eligible for projection (the session's `claudeTools`). */
+  nativeTools?: readonly string[];
 }
 
 /** Shared CLI/SDK envelope translation; owns per-message block reconciliation state. */
@@ -466,6 +559,7 @@ export type ClaudeRoundEvent =
       pendingToolCallIds: readonly string[];
       model?: string;
       usage?: Usage;
+      callUsage?: readonly CallUsage[];
       error?: RuntimeError;
     };
 
@@ -489,12 +583,54 @@ export interface ClaudeDriver {
   openSession(request: DriverSessionRequest): Promise<ClaudeDriverSession>;
 }
 
+export interface SpawnProcessOptions {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string | undefined>;
+  signal: AbortSignal;
+}
+
+export interface SpawnedProcessHandle {
+  stdin: Writable;
+  stdout: Readable;
+  stderr?: Readable | null;
+  readonly pid?: number;
+  readonly killed: boolean;
+  readonly exitCode: number | null;
+  readonly signalCode?: NodeJS.Signals | null;
+  kill(signal: NodeJS.Signals): boolean;
+  on(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  once(event: "error", listener: (error: Error) => void): void;
+  off(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): void;
+  off(event: "error", listener: (error: Error) => void): void;
+}
+
+export type ProcessSpawner = (
+  options: SpawnProcessOptions,
+) => SpawnedProcessHandle;
+
 export interface DriverFactoryOptions {
   /** Composition root supplies the shared production envelope normalizer. */
   normalizerFactory?: ClaudeEventNormalizerFactory;
   executable?: string;
   environment?: Readonly<Record<string, string | undefined>>;
+  /** When false, spawn with only the provided environment entries instead of inheriting process.env. Default: true. */
+  inheritEnvironment?: boolean;
   shutdownTimeoutMs?: number;
+  /** Optional hook to wrap or supervise the spawned Claude process on both transports. */
+  spawnProcess?: ProcessSpawner;
 }
 export type ClaudeDriverFactory = (
   options?: DriverFactoryOptions,
@@ -519,10 +655,48 @@ export interface ClaudeRuntime {
   ): Promise<void>;
   close(sessionId: string): Promise<void>;
   closeAll(): Promise<void>;
+  /**
+   * For a projected native call parked at PreToolUse: allow it now and resolve
+   * with Claude's own result, so the host's execution of the projected call
+   * can report the real result. The host still returns that result in its
+   * next round; the driver ignores the duplicate.
+   */
+  releaseNativeToolCall?(
+    toolUseId: string,
+    signal?: AbortSignal,
+  ): Promise<HostToolResult>;
 }
+
+export type NativeToolDecision =
+  | { behavior: "allow" }
+  | { behavior: "deny"; message: string };
+
+/** One native tool call and its round, without credentials or MCP secrets. */
+export type NativeToolOwner = "claude" | "subagent";
+
+export interface NativeToolDecisionRequest {
+  call: { id: string; name: string; input: JsonObject };
+  /** `subagent` when a Claude subagent made the call, else `claude`. */
+  owner: NativeToolOwner;
+  /** The subagent's id, when Claude Code supplies one. */
+  agentId?: string;
+  round: Omit<HostRoundRequest, "auth" | "signal" | "activeSteering">;
+}
+
+/**
+ * Decides every native tool call before it runs, on both transports. Throwing
+ * or rejecting denies the call.
+ */
+export type NativeToolPolicy = (
+  request: NativeToolDecisionRequest,
+  /** Aborted when the call no longer waits: deadline, cancellation or close. */
+  signal: AbortSignal,
+) => NativeToolDecision | Promise<NativeToolDecision>;
 
 export interface ClaudeRuntimeOptions {
   driver: ClaudeDriver;
+  /** Opt-in host decision for every native tool call. Unset: no hook, as before. */
+  nativeToolPolicy?: NativeToolPolicy;
 }
 export type ClaudeRuntimeFactory = (
   options: ClaudeRuntimeOptions,

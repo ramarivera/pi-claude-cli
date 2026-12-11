@@ -1,6 +1,7 @@
 import {
   resolveResumePlan,
   type AssistantContent,
+  type CallUsage,
   type ClaudeDriverEvent,
   type ClaudeDriverSession,
   type ClaudeRoundEvent,
@@ -21,6 +22,13 @@ import {
   type Usage,
 } from "../contracts/index.js";
 import { Channel } from "./channel.js";
+import { gateSettings, NativeToolDecisions } from "./native-tool-policy.js";
+import {
+  NativeResultWaiters,
+  nativeToolCallName,
+  projectedNativeName,
+} from "../drivers/native-tool-calls.js";
+import { effectiveSettings } from "./tool-mode.js";
 import { randomUUID } from "node:crypto";
 import {
   currentPrompt,
@@ -113,6 +121,14 @@ const tokenKeys = [
 function add(a: Usage, b: Usage): Usage {
   const sum = { ...a };
   for (const key of tokenKeys) sum[key] += b[key];
+  if (b.cacheCreationEphemeral5mInputTokens !== undefined)
+    sum.cacheCreationEphemeral5mInputTokens =
+      (sum.cacheCreationEphemeral5mInputTokens ?? 0) +
+      b.cacheCreationEphemeral5mInputTokens;
+  if (b.cacheCreationEphemeral1hInputTokens !== undefined)
+    sum.cacheCreationEphemeral1hInputTokens =
+      (sum.cacheCreationEphemeral1hInputTokens ?? 0) +
+      b.cacheCreationEphemeral1hInputTokens;
   if (b.reasoningTokens !== undefined)
     sum.reasoningTokens = (sum.reasoningTokens ?? 0) + b.reasoningTokens;
   return sum;
@@ -224,15 +240,16 @@ function message(round: Round, id: string): Message {
   return existing;
 }
 function permission(
-  request: InteractionRequest,
+  request: Exclude<InteractionRequest, { kind: "tool-use" }>,
   round: HostRoundRequest,
 ): InteractionResponse {
   if (request.kind === "permission") {
     const host = round.tools.some(
       (tool) => request.toolName === `mcp__host__${tool.name}`,
     );
-    const native = round.settings.claudeTools.includes(request.toolName);
-    const userMcp = round.settings.userMcpServers.some((server) =>
+    const settings = effectiveSettings(round.settings);
+    const native = settings.claudeTools.includes(request.toolName);
+    const userMcp = settings.userMcpServers.some((server) =>
       request.toolName.startsWith(`mcp__${server.name}__`),
     );
     return {
@@ -323,6 +340,15 @@ function acknowledgesMessage(
 }
 
 /** The selected driver is the only transport; no cross-driver retry or global state. */
+/** Native projection entries a runtime holds, for leak checks. */
+const nativeBookkeeping = new WeakMap<ClaudeRuntime, () => number>();
+export function nativeBookkeepingSize(runtime: ClaudeRuntime): number {
+  return nativeBookkeeping.get(runtime)?.() ?? 0;
+}
+
+/** How long a host's early release waits for Claude's hook to park. */
+const NATIVE_PARK_GRACE_MS = 2000;
+
 export function createClaudeRuntime(
   options: ClaudeRuntimeOptions,
 ): ClaudeRuntime {
@@ -355,18 +381,51 @@ export function createClaudeRuntime(
       "abort",
       round.abort as EventListener,
     );
-    const content = contentOf(round);
+    const content = contentOf(round).filter(
+      (block) =>
+        block.type !== "tool_call" ||
+        !policyState.get(round)?.dropped.has(block.id),
+    );
     let roundUsage: Usage | undefined;
-    for (const msg of round.messages.values())
-      if (msg.usage) roundUsage = add(roundUsage ?? zero(), msg.usage);
+    const callUsage: CallUsage[] = [];
+    for (const msg of round.messages.values()) {
+      if (msg.usage) {
+        callUsage.push({
+          messageId: msg.id,
+          model: msg.model,
+          usage: structuredClone(msg.usage),
+        });
+        roundUsage = add(roundUsage ?? zero(), msg.usage);
+      }
+    }
     if (terminal?.usage) {
       // Message usage is per assistant step. Result usage is per turn, while
       // modelUsage/cost are cumulative query reports; never sum their totals.
       const reported = terminal.usage;
+      const priorBuckets = {
+        e5m: roundUsage?.cacheCreationEphemeral5mInputTokens,
+        e1h: roundUsage?.cacheCreationEphemeral1hInputTokens,
+      };
       if (tokenKeys.every((key) => reported[key] >= session.turnUsage[key])) {
         const remaining = zero();
         for (const key of tokenKeys)
           remaining[key] = Math.max(0, reported[key] - session.turnUsage[key]);
+        if (reported.cacheCreationEphemeral5mInputTokens !== undefined)
+          remaining.cacheCreationEphemeral5mInputTokens = Math.max(
+            0,
+            reported.cacheCreationEphemeral5mInputTokens -
+              (session.turnUsage.cacheCreationEphemeral5mInputTokens ?? 0),
+          );
+        else if (priorBuckets.e5m !== undefined)
+          remaining.cacheCreationEphemeral5mInputTokens = priorBuckets.e5m;
+        if (reported.cacheCreationEphemeral1hInputTokens !== undefined)
+          remaining.cacheCreationEphemeral1hInputTokens = Math.max(
+            0,
+            reported.cacheCreationEphemeral1hInputTokens -
+              (session.turnUsage.cacheCreationEphemeral1hInputTokens ?? 0),
+          );
+        else if (priorBuckets.e1h !== undefined)
+          remaining.cacheCreationEphemeral1hInputTokens = priorBuckets.e1h;
         if (reported.reasoningTokens !== undefined)
           remaining.reasoningTokens = Math.max(
             0,
@@ -381,6 +440,10 @@ export function createClaudeRuntime(
           reported.costUsd - (session.lastCost ?? 0),
         );
         session.lastCost = reported.costUsd;
+      }
+      if (reported.modelUsage) {
+        roundUsage ??= zero();
+        roundUsage.modelUsage = structuredClone(reported.modelUsage);
       }
     }
     if (roundUsage) session.turnUsage = add(session.turnUsage, roundUsage);
@@ -397,6 +460,7 @@ export function createClaudeRuntime(
         reason === "toolUse" ? [...round.proposals.keys()] : [],
       model,
       ...(roundUsage ? { usage: roundUsage } : {}),
+      ...(callUsage.length ? { callUsage } : {}),
       ...(runtimeError ? { error: runtimeError } : {}),
     });
     round.channel.end();
@@ -412,6 +476,83 @@ export function createClaudeRuntime(
       session.turnId = undefined;
   };
 
+  const decisions = new WeakMap<Session, NativeToolDecisions>();
+  const nativeResults = new NativeResultWaiters();
+  /**
+   * Projected native calls settled outside the host round: allowed early (the
+   * host acknowledges them in its next round) or denied by the host policy
+   * after the host already had them.
+   */
+  const releasedNative = new Set<string>();
+  /**
+   * Per round: projected calls whose host policy decision is pending, and
+   * projected calls the policy denied before the host saw them. Kept with the
+   * round so nothing outlives it.
+   */
+  const policyState = new WeakMap<
+    Round,
+    { awaiting: Set<string>; dropped: Set<string> }
+  >();
+  const policyFor = (round: Round) => {
+    let state = policyState.get(round);
+    if (!state) {
+      state = { awaiting: new Set(), dropped: new Set() };
+      policyState.set(round, state);
+    }
+    return state;
+  };
+  /**
+   * The host policy denied a call the normalizer already showed as a host
+   * call. If the round hasn't been handed to the host yet, the call leaves the
+   * round: Claude keeps the denial in its own history and the round goes on.
+   * If the host already has it, it stays; the driver ignores its result.
+   */
+  const dropProjected = (session: Session, id: string): void => {
+    const round = session.active;
+    if (round) policyFor(round).awaiting.delete(id);
+    if (round && !round.done && round.proposals.has(id)) {
+      round.proposals.delete(id);
+      clearTimeout(session.completedProposals.get(id)?.timer);
+      session.completedProposals.delete(id);
+      policyFor(round).dropped.add(id);
+      nativeResults.forget(id);
+      maybeParked(session, round);
+      return;
+    }
+    // The host already has the call (a later call of a batch whose hook
+    // arrived after the round ended): it is settled natively, not dispatched.
+    if (session.completedProposals.has(id)) {
+      clearTimeout(session.completedProposals.get(id)?.timer);
+      releasedNative.add(id);
+    }
+  };
+  const settlePolicy = (session: Session, id: string): void => {
+    const round = session.active;
+    if (!round) return;
+    policyFor(round).awaiting.delete(id);
+    maybeParked(session, round);
+  };
+  const nativeCallsOn = (session: Session) =>
+    session.request.settings.nativeToolCalls === "host";
+  const decisionsFor = (session: Session): NativeToolDecisions => {
+    let pending = decisions.get(session);
+    if (!pending) {
+      pending = new NativeToolDecisions(
+        options.nativeToolPolicy,
+        (response, request) => {
+          if (
+            response.kind === "tool-use" &&
+            response.decision.behavior === "deny"
+          )
+            dropProjected(session, request.toolUseId);
+          else settlePolicy(session, request.toolUseId);
+          track(session, session.driver.answerInteraction(response));
+        },
+      );
+      decisions.set(session, pending);
+    }
+    return pending;
+  };
   const track = (session: Session, operation: Promise<void>): void => {
     session.operations.add(operation);
     void operation
@@ -429,6 +570,11 @@ export function createClaudeRuntime(
   const dispose = (session: Session): Promise<void> => {
     if (session.closing) return session.closing;
     session.closed = true;
+    decisions.get(session)?.cancelAll();
+    for (const id of session.parked.keys())
+      nativeResults.fail(id, "Claude session closed");
+    for (const id of session.completedProposals.keys())
+      releasedNative.delete(id);
     session.active?.admissionStop?.abort();
     clearTimeout(session.queuedSteering?.timer);
     clearTimeout(session.continuation?.timer);
@@ -494,6 +640,11 @@ export function createClaudeRuntime(
     if (round.done || round.proposals.size === 0 || round.messages.size === 0)
       return;
     if (![...round.messages.values()].every((msg) => msg.ended)) return;
+    // A projected call waiting on the host policy may still be denied and
+    // dropped; don't show the batch to the host before it's decided.
+    const awaiting = policyState.get(round)?.awaiting;
+    if (awaiting && [...round.proposals.keys()].some((id) => awaiting.has(id)))
+      return;
     if (
       [...round.proposals.keys()].every((id) =>
         session.completedProposals.has(id),
@@ -653,10 +804,14 @@ export function createClaudeRuntime(
     call: HostToolCall,
     dispatchReady = false,
   ): boolean => {
-    if (round.done) return false;
+    if (round.done || policyState.get(round)?.dropped.has(call.id))
+      return false;
     if (
       !call.id ||
-      !round.request.tools.some((tool) => tool.name === call.name)
+      !(
+        round.request.tools.some((tool) => tool.name === call.name) ||
+        projectedNativeName(round.request.settings, call.name)
+      )
     ) {
       abort(
         session,
@@ -921,6 +1076,19 @@ export function createClaudeRuntime(
         return;
       }
     }
+    if (event.type === "interaction_cancel") {
+      const cancelled = decisions.get(session)?.cancel(event.requestId);
+      if (cancelled) dropProjected(session, cancelled.toolUseId);
+    }
+    if (event.type === "native_tool_use" && !child && nativeCallsOn(session))
+      nativeResults.expect(event.call.id);
+    if (event.type === "native_tool_result")
+      nativeResults.resolve(event.toolUseId, {
+        toolCallId: event.toolUseId,
+        toolName: "",
+        content: event.content,
+        isError: event.isError,
+      });
     if (event.type === "interaction_request" && !replay) {
       if (
         !event.request.requestId ||
@@ -937,12 +1105,23 @@ export function createClaudeRuntime(
         }
         return;
       }
-      track(
-        session,
-        session.driver.answerInteraction(
-          permission(event.request, session.active?.request ?? session.request),
-        ),
-      );
+      const round = session.active?.request ?? session.request;
+      if (event.request.kind === "tool-use") {
+        if (
+          event.request.owner === "claude" &&
+          projectedNativeName(
+            round.settings,
+            nativeToolCallName(event.request.toolName),
+          )
+        )
+          if (session.active)
+            policyFor(session.active).awaiting.add(event.request.toolUseId);
+        decisionsFor(session).start(event.request, round);
+      } else
+        track(
+          session,
+          session.driver.answerInteraction(permission(event.request, round)),
+        );
     }
     if (
       !child &&
@@ -963,13 +1142,18 @@ export function createClaudeRuntime(
         return;
       }
       if (event.type === "turn_end") {
+        const awaitingAck =
+          !child &&
+          [...session.parked.keys()].some((id) => releasedNative.has(id));
         if (
           !child &&
+          !awaitingAck &&
           (session.parked.size ||
             [...session.completedProposals.values()].some(
               (proposal) =>
-                !proposal.dispatched ||
-                !session.delivered.has(proposal.call.id),
+                !releasedNative.has(proposal.call.id) &&
+                (!proposal.dispatched ||
+                  !session.delivered.has(proposal.call.id)),
             ))
         ) {
           session.failure = error(
@@ -978,7 +1162,7 @@ export function createClaudeRuntime(
           );
           void dispose(session).catch(() => {});
         }
-        if (session.queuedSteering && !child) {
+        if ((session.queuedSteering || awaitingAck) && !child) {
           if (session.backlog.length >= 256)
             reject(
               session,
@@ -1035,7 +1219,9 @@ export function createClaudeRuntime(
         );
       if (
         round.request.settings.forwardSubagentText ||
-        event.type === "observation"
+        event.type === "observation" ||
+        event.type === "native_tool_use" ||
+        event.type === "native_tool_result"
       )
         round.channel.push({
           type: "driver_event",
@@ -1067,6 +1253,7 @@ export function createClaudeRuntime(
       case "message_start": {
         const msg = message(round, event.messageId);
         msg.model = event.model;
+        if (event.usage) msg.usage = event.usage;
         break;
       }
       case "content_start": {
@@ -1188,7 +1375,9 @@ export function createClaudeRuntime(
         if (
           [...session.completedProposals.values()].some(
             (proposal) =>
-              !proposal.dispatched || !session.delivered.has(proposal.call.id),
+              !releasedNative.has(proposal.call.id) &&
+              (!proposal.dispatched ||
+                !session.delivered.has(proposal.call.id)),
           )
         ) {
           abort(
@@ -1301,7 +1490,10 @@ export function createClaudeRuntime(
       model: request.model,
       systemPrompt: request.systemPrompt,
       tools: request.tools,
-      settings: request.settings,
+      settings: gateSettings(
+        effectiveSettings(request.settings),
+        Boolean(options.nativeToolPolicy),
+      ),
       auth: request.auth,
     });
     const session: Session = {
@@ -1563,7 +1755,47 @@ export function createClaudeRuntime(
     return operation;
   };
 
-  return {
+  const runtime: ClaudeRuntime = {
+    async releaseNativeToolCall(toolUseId, signal) {
+      if (!nativeResults.isProjected(toolUseId))
+        throw new Error(`No projected native call ${toolUseId} is waiting`);
+      // Claude may hold a later call of a batch until an earlier host result
+      // arrives, which the host only sends in its next round. Wait briefly for
+      // the hook; otherwise the call is allowed when that round delivers the
+      // host's result, and Claude's own result follows in the conversation.
+      const deadline = Date.now() + NATIVE_PARK_GRACE_MS;
+      for (;;) {
+        for (const session of sessions.values()) {
+          const parked = session.parked.get(toolUseId);
+          if (!parked) continue;
+          const result = nativeResults.wait(toolUseId, signal);
+          releasedNative.add(toolUseId);
+          await session.driver.deliverToolResults([
+            {
+              toolCallId: toolUseId,
+              toolName: parked.call.name,
+              content: [{ type: "text", text: "Allowed by the host" }],
+              isError: false,
+            },
+          ]);
+          return { ...(await result), toolName: parked.call.name };
+        }
+        if (signal?.aborted) throw new Error("Native tool release was aborted");
+        if (Date.now() >= deadline)
+          return {
+            toolCallId: toolUseId,
+            toolName: "",
+            content: [
+              {
+                type: "text",
+                text: "Allowed. Claude runs this call after the earlier calls in its batch; its result follows in the conversation.",
+              },
+            ],
+            isError: false,
+          };
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    },
     async *streamRound(request): AsyncGenerator<ClaudeRoundEvent> {
       let session: Session | undefined, round: Round | undefined;
       try {
@@ -1720,6 +1952,9 @@ export function createClaudeRuntime(
               clearTimeout(session.parked.get(result.toolCallId)?.timer);
               session.parked.delete(result.toolCallId);
               session.delivered.set(result.toolCallId, result);
+              // The host acknowledged this call: drop native bookkeeping.
+              releasedNative.delete(result.toolCallId);
+              nativeResults.forget(result.toolCallId);
             }
             if (
               request.input.steering?.length &&
@@ -1851,4 +2086,9 @@ export function createClaudeRuntime(
       sessions.clear();
     },
   };
+  nativeBookkeeping.set(
+    runtime,
+    () => releasedNative.size + nativeResults.size,
+  );
+  return runtime;
 }
