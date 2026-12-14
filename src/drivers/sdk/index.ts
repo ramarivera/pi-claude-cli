@@ -26,7 +26,11 @@ import { jsonObject } from "./json.js";
 import { ProjectedNativeCalls } from "../native-tool-calls.js";
 import { nativeToolHook } from "./native-tool-hook.js";
 import { sdkError } from "./diagnostics.js";
-import { PromptReceipts } from "../prompt-receipts.js";
+import {
+  PromptReceipts,
+  attachCommandIds,
+  issuePrompt,
+} from "../prompt-receipts.js";
 import { hostToolName, hostToolSystemPrompt } from "../host-tool-prompt.js";
 
 /** Narrow public lifecycle seam for labelled offline transport doubles. */
@@ -384,7 +388,15 @@ class SdkSession implements ClaudeDriverSession {
           ...content,
         ];
       }
+      const issued = issuePrompt(
+        this.normalizer,
+        this.request,
+        queued.prompt,
+        (event) => this.normalize(event),
+        replayed,
+      );
       replayed = true;
+      const uuid = queued.uuid ?? issued;
       yield {
         type: "user",
         message: {
@@ -406,7 +418,7 @@ class SdkSession implements ClaudeDriverSession {
         client_composed: true,
         session_id: this.claudeSessionId,
         ...(queued.prompt.priority ? { priority: queued.prompt.priority } : {}),
-        ...(queued.uuid ? { uuid: queued.uuid } : {}),
+        ...(uuid ? { uuid } : {}),
       };
       queued.accept();
       this.activePrompt = undefined;
@@ -570,24 +582,13 @@ class SdkSession implements ClaudeDriverSession {
       for await (const message of this.query) {
         if (this.promptReceipts.handle(message)) continue;
         for (const event of this.normalizer.normalize(message)) {
-          if (
-            event.type === "turn_end" &&
-            typeof message === "object" &&
-            message !== null
-          ) {
-            const packet = message as Record<string, unknown>;
-            const ids = [
-              packet.user_message_uuid,
-              ...(Array.isArray(packet.user_message_uuids)
-                ? packet.user_message_uuids
-                : []),
-            ].filter((id): id is string => typeof id === "string");
-            if (ids.length) event.commandIds = ids;
-          }
+          if (event.type === "turn_end") attachCommandIds(event, message);
           this.normalize(event);
         }
       }
+      if (!this.closed) this.normalizer.flushPrompt?.();
     } catch (error) {
+      if (!this.closed) this.normalizer.flushPrompt?.();
       reason = this.closed ? "closed" : "error";
       if (!this.closed)
         this.emit({
@@ -626,6 +627,7 @@ class SdkSession implements ClaudeDriverSession {
   }
 
   private drain(endInput = true): void {
+    this.normalizer.cancelPrompt?.();
     this.active = false;
     this.promptReceipts.close();
     this.hostMcp.cancel("Host tool call cancelled");

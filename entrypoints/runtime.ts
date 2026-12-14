@@ -1,5 +1,6 @@
 import type {
   ClaudeRuntime,
+  ClaudeEventNormalizerFactory,
   NativeToolPolicy,
 } from "../src/contracts/index.js";
 import {
@@ -14,12 +15,13 @@ export type { ConfigurationOptions, RuntimeConfiguration } from "./config.js";
 export async function createConfiguredRuntime(
   configuration: RuntimeConfiguration = readRuntimeConfiguration(),
   host: { nativeToolPolicy?: NativeToolPolicy } = {},
+  normalizerFactory?: ClaudeEventNormalizerFactory,
 ): Promise<ClaudeRuntime> {
   const { createClaudeRuntime, createClaudeEventNormalizer } =
     await import("../src/core/index.js");
   const options = {
     ...configuration.driverOptions,
-    normalizerFactory: createClaudeEventNormalizer,
+    normalizerFactory: normalizerFactory ?? createClaudeEventNormalizer,
   };
   const driver =
     configuration.driver === "cli"

@@ -57,3 +57,34 @@ OMP provider-session state, subagent isolation, task/progress presentation and s
 
 - **WHEN** the package loads via its Pi entrypoint
 - **THEN** OMP modules, tools and UI initialization are not required
+
+### Requirement: Finalized subscription plan refusal
+
+The OMP adapter SHALL add optional `nativeFailure: { kind: "plan_limit", resetsAt?: number }` only to a finalized Claude login error with matching native rejection and terminal evidence. A valid reset is Unix seconds. Unknown or invalid resets SHALL be omitted. This signal SHALL NOT start another request, change billing modes or alter Pi output.
+
+#### Scenario: Explicit request refusal on either transport
+
+- **WHEN** a top-level assistant reports `rate_limit` and `api_error: usage_limit_reached` for a rejected session, weekly or model-specific plan window and the matching result ends that request in error
+- **THEN** only the final OMP error carries the plan limit and any known valid reset
+
+#### Scenario: Ambiguous or unrelated failure
+
+- **WHEN** a response indicates a throttle, credits, a spend cap, organization pause or overage, or only text, a status code, a session event or an account snapshot suggests rejection
+- **THEN** the ordinary error path carries no plan-limit signal
+
+#### Scenario: Refusal before token usage
+
+- **WHEN** the rejected assistant carries no usage
+- **THEN** the final error conveys the refusal without inventing a per-call usage record
+
+#### Scenario: Secondary overage metadata
+
+- **WHEN** a verified plan window rejection also describes disabled extra usage
+- **THEN** the adapter uses only the plan window's reset and ignores any secondary overage reset
+- **AND** ambiguous reasons, spend caps, active overage and credit requirements remain unclassified
+
+#### Scenario: Delayed failure with terminal accounting
+
+- **WHEN** a matching result follows the rejection after a delay and includes turn usage or cost
+- **THEN** the adapter preserves terminal accounting without adding an assistant call or imposing a separate one-second cutoff
+- **AND** a synthetic error placeholder cannot replace the requested OMP model on the verified refusal

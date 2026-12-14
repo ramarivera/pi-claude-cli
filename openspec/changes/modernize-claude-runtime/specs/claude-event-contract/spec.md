@@ -71,3 +71,50 @@ Unknown optional fields and event families SHALL have explicit ignore/diagnostic
 
 - **WHEN** an interaction omits a required request or tool ID
 - **THEN** the operation fails explicitly and no uncorrelated action is approved
+
+### Requirement: Bind a refusal to one issued prompt
+
+Both transports SHALL assign fresh UUIDs to ordinary OMP subscription prompts, separate from steering receipts. Before normalization discards native error fields, the adapter SHALL require a verified initialization and exact single prompt echoes in the same session on the assistant and the terminal result. Each frame must echo the issued UUID as both the primary UUID and the sole member of its consumed prompt list. A missing terminal can only release the original unclassified failure.
+
+#### Scenario: Ambiguous attribution
+
+- **WHEN** an echo is missing, stale, folded, replayed, interleaved, nested, or conflicts with the issued UUID or verified session
+- **THEN** no subscription refusal is attributed to the round
+
+#### Scenario: Incomplete or superseded error
+
+- **WHEN** an assistant refusal lacks a matching failed terminal result, or the turn is interrupted
+- **THEN** no plan-limit signal is emitted and the driver retains its ordinary error and cancellation handling
+
+#### Scenario: Another ordinary prompt in a resident session
+
+- **WHEN** the same live session reports initialization again for a new prompt and the request status echoes just that prompt
+- **THEN** the new prompt can independently qualify, while historical initialization, assistant or result frames and conflicting lifecycle echoes cannot
+- **AND** diagnostic pings provide no rejection or reset evidence
+
+#### Scenario: Fresh prompt after history restoration
+
+- **WHEN** the initial prompt included replayed history and a later ordinary prompt in the same process does not
+- **THEN** the later prompt can independently prove a refusal with its own UUID
+
+#### Scenario: Native tool progress before rejection
+
+- **WHEN** the same prompt produces native tool activity before the rejection
+- **THEN** the refusal still requires both exact single prompt echoes, even when a producer only echoes on the first assistant message and the final result
+- **AND** a missing echo on the rejecting assistant leaves the refusal unclassified
+
+#### Scenario: Unexpected end of stream
+
+- **WHEN** a candidate refusal is waiting for its result and the native process ends
+- **THEN** the original unclassified failure reaches the host before the transport error
+
+#### Scenario: Native refusal still awaiting a result
+
+- **WHEN** the transport is still open and the host has not interrupted the request
+- **THEN** elapsed time alone cannot settle the refusal before its terminal result
+
+#### Scenario: Prompt at the CLI wire limit
+
+- **WHEN** an ordinary prompt fits the one MiB CLI frame limit only without the optional UUID
+- **THEN** the CLI preserves the full prompt, cancels the unsent correlation and cannot mark that turn limited
+- **AND** an oversized original prompt still fails, and steering receipts remain mandatory

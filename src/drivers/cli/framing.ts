@@ -74,3 +74,30 @@ export class EventQueue<T> implements AsyncIterable<T> {
     };
   }
 }
+
+// An optional prompt ID must never displace user content. The write guard
+// still checks every serialized frame, including mandatory steering receipts.
+export function promptFrame(
+  content: unknown[],
+  priority: string | undefined,
+  receipt: string | undefined,
+  issued: string | undefined,
+  normalizer: Pick<
+    import("../../contracts/index.js").ClaudeEventNormalizer,
+    "cancelPrompt"
+  >,
+) {
+  const packet = {
+    type: "user",
+    message: { role: "user", content },
+    parent_tool_use_id: null,
+    ...(priority ? { priority } : {}),
+  };
+  if (receipt) return { ...packet, uuid: receipt };
+  if (!issued) return packet;
+  const identified = { ...packet, uuid: issued };
+  if (Buffer.byteLength(JSON.stringify(identified)) + 1 <= 1024 * 1024)
+    return identified;
+  normalizer.cancelPrompt?.();
+  return packet;
+}

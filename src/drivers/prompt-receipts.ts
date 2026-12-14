@@ -1,5 +1,31 @@
 import { randomUUID } from "node:crypto";
 
+import type {
+  ClaudeEventNormalizer,
+  DriverPrompt,
+  DriverSessionRequest,
+  UnsequencedClaudeDriverEvent,
+} from "../contracts/index.js";
+
+/** Only send correlation metadata to the normalizer, never credentials or prompt text. */
+export function issuePrompt(
+  normalizer: ClaudeEventNormalizer,
+  request: DriverSessionRequest,
+  prompt: DriverPrompt,
+  emit: (event: UnsequencedClaudeDriverEvent) => void,
+  historyAlreadySent = false,
+) {
+  if (request.auth.mode !== "claude-login") return;
+  return normalizer.issuePrompt?.(
+    {
+      turnId: prompt.turnId,
+      steering: Boolean(prompt.steering || prompt.commandId || prompt.priority),
+      replay: !historyAlreadySent && request.resume.mode === "replay",
+    },
+    emit,
+  );
+}
+
 interface Pending {
   resolve(): void;
   reject(error: Error): void;
@@ -83,4 +109,19 @@ export class PromptReceipts {
     for (const uuid of this.pending.keys())
       this.cancel(uuid, "Claude session closed before steering was queued");
   }
+}
+
+export function attachCommandIds(
+  event: { commandIds?: readonly string[] },
+  packet: unknown,
+): void {
+  if (typeof packet !== "object" || packet === null) return;
+  const value = packet as Record<string, unknown>;
+  const ids = [
+    value.user_message_uuid,
+    ...(Array.isArray(value.user_message_uuids)
+      ? value.user_message_uuids
+      : []),
+  ].filter((id): id is string => typeof id === "string");
+  if (ids.length) event.commandIds = ids;
 }
