@@ -71,3 +71,23 @@ Unknown optional fields and event families SHALL have explicit ignore/diagnostic
 
 - **WHEN** an interaction omits a required request or tool ID
 - **THEN** the operation fails explicitly and no uncorrelated action is approved
+
+### Requirement: Bind a refusal to one issued prompt
+
+Both transports SHALL assign fresh UUIDs to ordinary OMP subscription prompts, separate from steering receipts. Before normalization discards native error fields, the adapter SHALL require a verified initialization and exact single prompt echoes in the same session on the assistant and the terminal result. Each frame must echo the issued UUID as both the primary UUID and the sole member of its consumed prompt list. A missing terminal can only release the original unclassified failure.
+
+#### Scenario: Ambiguous attribution
+
+- **WHEN** an echo is missing, stale, folded, replayed, interleaved, nested, or conflicts with the issued UUID or verified session
+- **THEN** no subscription refusal is attributed to the round
+
+#### Scenario: Incomplete or superseded error
+
+- **WHEN** an assistant refusal lacks a matching failed terminal result, or the turn is interrupted
+- **THEN** no plan-limit signal is emitted and the driver retains its ordinary error and cancellation handling
+
+#### Scenario: Another ordinary prompt in a resident session
+
+- **WHEN** the same live session reports initialization again for a new prompt and the request status echoes just that prompt
+- **THEN** the new prompt can independently qualify, while historical initialization, assistant or result frames and conflicting lifecycle echoes cannot
+- **AND** diagnostic pings provide no rejection or reset evidence

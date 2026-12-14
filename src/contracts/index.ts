@@ -542,6 +542,12 @@ export interface ClaudeEventNormalizerOptions {
 
 /** Shared CLI/SDK envelope translation; owns per-message block reconciliation state. */
 export interface ClaudeEventNormalizer {
+  /** Optional correlation at the transport write boundary. Steering owns its receipt UUID. */
+  issuePrompt?(
+    prompt: { turnId: string; steering: boolean; replay: boolean },
+    emit: (event: UnsequencedClaudeDriverEvent) => void,
+  ): ReturnType<typeof import("node:crypto").randomUUID> | undefined;
+  cancelPrompt?(): void;
   /** Unknown input is validated here; never leak a raw SDK object into host DTOs. */
   normalize(payload: unknown): readonly UnsequencedClaudeDriverEvent[];
 }

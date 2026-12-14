@@ -1,3 +1,4 @@
+import { createOmpEventNormalizer } from "./plan-limit.js";
 import * as OmpAI from "@oh-my-pi/pi-ai";
 import type * as OmpCatalog from "@oh-my-pi/pi-catalog/models";
 import { createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
@@ -154,9 +155,13 @@ export function registerOmpAdapter(
   const lifecycle = new OmpLifecycle(() =>
     options.runtimeFactory
       ? options.runtimeFactory(configuration)
-      : createConfiguredRuntime(configuration, {
-          nativeToolPolicy: options.nativeToolPolicy,
-        }),
+      : createConfiguredRuntime(
+          configuration,
+          {
+            nativeToolPolicy: options.nativeToolPolicy,
+          },
+          createOmpEventNormalizer,
+        ),
   );
   if (options.nativeToolCalls === "visible")
     registerNativeTools(api, configuration.settings.claudeTools, () =>
@@ -305,6 +310,9 @@ export function registerOmpAdapter(
             ownedRuntime,
             {
               driver: configuration.driver,
+              mainSession:
+                !activeState.disposable &&
+                activeState.context.agent.kind === "main",
               claudeSessionId: activeState.claudeSessionId,
               restoration:
                 !activeState.claudeSessionId &&

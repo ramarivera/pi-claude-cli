@@ -1,3 +1,4 @@
+import { verifiedPlanLimit, type PlanLimit } from "./plan-limit.js";
 import { withSignal } from "./lifecycle.js";
 import { projectedNativeName } from "../../drivers/native-tool-calls.js";
 import { createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
@@ -25,6 +26,7 @@ export interface OmpClaudeUsageDetails {
 
 export type OmpAssistantMessageWithUsage = AssistantMessage & {
   claudeUsage?: OmpClaudeUsageDetails;
+  nativeFailure?: PlanLimit;
 };
 
 export interface OmpRoundUsage {
@@ -38,6 +40,7 @@ export interface OmpRoundUsage {
 
 export interface StreamObservation {
   driver: "cli" | "sdk";
+  mainSession?: boolean;
   claudeSessionId?: string;
   restoration?: "runtime-managed" | "user-history-replay";
   activity?(): void;
@@ -431,6 +434,17 @@ export function projectRound(
             costKnown: item.usage?.costUsd !== undefined,
           });
           await observation.terminal?.(item.reason);
+          const limit =
+            observation.mainSession &&
+            item.reason === "error" &&
+            item.roundId === request.roundId
+              ? verifiedPlanLimit(
+                  item.error,
+                  request,
+                  observation.claudeSessionId,
+                )
+              : undefined;
+          if (limit) message.nativeFailure = limit;
           if (item.reason === "error" || item.reason === "aborted")
             stream.push({
               type: "error",
