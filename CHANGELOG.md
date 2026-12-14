@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- A final OMP error now reports a Claude subscription plan limit only when Claude Code's own refusal for that exact turn confirms it. Ambiguous evidence adds nothing.
+- Both drivers keep a confirmed plan refusal and its usage through late replies, history, tool progress and terminal accounting, without inventing calls or replaying the prompt.
+- Prepare matching npm, Hermes worker and Python distribution versions at 0.7.0.
+
 ## 0.6.0
 
 Opt-in controls for hosts that embed the runtime. Without them, behaviour is unchanged.
