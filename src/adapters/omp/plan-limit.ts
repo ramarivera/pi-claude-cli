@@ -21,7 +21,20 @@ const windows = new Set([
   "seven_day_opus",
   "seven_day_sonnet",
 ]);
+// Secondary overage policy can accompany a plan rejection. Never accept
+// credit exhaustion, spend caps, paused organizations or unknown reasons.
+const disabledOverage = new Set([
+  "overage_not_provisioned",
+  "org_level_disabled",
+  "seat_tier_level_disabled",
+  "member_level_disabled",
+  "org_service_level_disabled",
+  "no_limits_configured",
+]);
 const fields = new Set([
+  "overageStatus",
+  "overageDisabledReason",
+  "overageResetsAt",
   "status",
   "rateLimitType",
   "resetsAt",
@@ -61,6 +74,15 @@ function rejection(frame: Frame): PlanLimit | undefined {
     !windows.has(info.rateLimitType) ||
     info.isUsingOverage !== false ||
     (info.overageInUse !== undefined && info.overageInUse !== false) ||
+    (info.overageDisabledReason !== undefined &&
+      (typeof info.overageDisabledReason !== "string" ||
+        !disabledOverage.has(info.overageDisabledReason))) ||
+    (info.overageStatus !== undefined &&
+      info.overageStatus !== "rejected" &&
+      info.overageStatus !== "allowed_warning" &&
+      info.overageStatus !== "allowed") ||
+    (info.overageResetsAt !== undefined &&
+      !Number.isSafeInteger(info.overageResetsAt)) ||
     Object.keys(info).some((key) => !fields.has(key))
   )
     return;
@@ -143,9 +165,78 @@ function diagnostic(
   }
 }
 
+// Same-session activity may precede the refusal. It never replaces either
+// echo. Only accept tool results for a call observed on this prompt.
+function progress(
+  frame: Frame,
+  session: string,
+  uuid: string,
+  tools: Set<string>,
+) {
+  if (
+    !liveMain(frame) ||
+    frame.session_id !== session ||
+    (frame.user_message_uuid !== undefined &&
+      frame.user_message_uuid !== uuid) ||
+    (frame.user_message_uuids !== undefined &&
+      !singleton(frame.user_message_uuids, uuid)) ||
+    frame.error !== undefined ||
+    frame.api_error !== undefined ||
+    frame.is_api_error_message
+  )
+    return false;
+  if (frame.type === "stream_event")
+    return (
+      record(frame.event) &&
+      typeof frame.event.type === "string" &&
+      [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+      ].includes(frame.event.type)
+    );
+  const msg = frame.message;
+  if (!record(msg) || !Array.isArray(msg.content) || !msg.content.length)
+    return false;
+  if (
+    frame.type === "assistant" &&
+    msg.role === "assistant" &&
+    msg.stop_reason === "tool_use"
+  ) {
+    const previous = tools.size;
+    for (const block of msg.content) {
+      if (
+        record(block) &&
+        block.type === "tool_use" &&
+        typeof block.id === "string" &&
+        block.id
+      )
+        tools.add(block.id);
+    }
+    return tools.size > previous;
+  }
+  return (
+    frame.type === "user" &&
+    msg.role === "user" &&
+    msg.content.every(
+      (block) =>
+        record(block) &&
+        block.type === "tool_result" &&
+        typeof block.tool_use_id === "string" &&
+        tools.delete(block.tool_use_id),
+    )
+  );
+}
+
 // The producer uses the success variant even for API failures. Budget and
 // turn limits use separate variants and cannot confirm the assistant.
-function failedResult(payload: Frame, terminal: Event | undefined): boolean {
+function failedResult(
+  payload: Frame,
+  terminal: Event | undefined,
+): terminal is Extract<Event, { type: "turn_end" }> {
   return (
     payload.type === "result" &&
     payload.subtype === "success" &&
@@ -221,18 +312,24 @@ export const createOmpEventNormalizer: ClaudeEventNormalizerFactory = (
     | {
         failure: Failure;
         limit: PlanLimit;
-        timer: ReturnType<typeof setTimeout>;
       }
     | undefined;
+  const tools = new Set<string>();
   function clear() {
-    clearTimeout(pending?.timer);
+    tools.clear();
     issued = undefined;
     pending = undefined;
   }
+  function flushPrompt() {
+    const held = pending,
+      current = issued;
+    clear();
+    if (held) current?.emit(held.failure);
+  }
   return {
+    flushPrompt,
     issuePrompt(prompt, emit) {
-      if (pending) issued?.emit(pending.failure);
-      clear();
+      flushPrompt();
       if (prompt.steering) return;
       const uuid = randomUUID();
       if (!prompt.replay) issued = { uuid, round: prompt.turnId, emit };
@@ -272,7 +369,7 @@ export const createOmpEventNormalizer: ClaudeEventNormalizerFactory = (
         ) {
           return [
             {
-              ...failure,
+              ...events[0],
               error: new VerifiedRejection(
                 failure.error.message,
                 session,
@@ -284,6 +381,8 @@ export const createOmpEventNormalizer: ClaudeEventNormalizerFactory = (
         }
         return [failure, ...events];
       }
+      if (session && progress(payload, session, current.uuid, tools))
+        return events;
       if (
         payload.type === "assistant" &&
         session &&
@@ -296,12 +395,9 @@ export const createOmpEventNormalizer: ClaudeEventNormalizerFactory = (
           failure?.error.subtype === "rate_limit" &&
           events.some((event) => event.type === "assistant_snapshot")
         ) {
-          // A missing result can only release the original, unclassified error.
-          const timer = setTimeout(() => {
-            clear();
-            current.emit(failure);
-          }, 1000);
-          pending = { failure, limit, timer };
+          // The transport and host watchdog own the deadline. EOF flushes
+          // the unclassified failure. A terminal keeps its usage and cost.
+          pending = { failure, limit };
           return events.filter((event) => event !== failure);
         }
       }

@@ -388,13 +388,14 @@ class SdkSession implements ClaudeDriverSession {
           ...content,
         ];
       }
-      replayed = true;
       const issued = issuePrompt(
         this.normalizer,
         this.request,
         queued.prompt,
         (event) => this.normalize(event),
+        replayed,
       );
+      replayed = true;
       const uuid = queued.uuid ?? issued;
       yield {
         type: "user",
@@ -585,7 +586,9 @@ class SdkSession implements ClaudeDriverSession {
           this.normalize(event);
         }
       }
+      if (!this.closed) this.normalizer.flushPrompt?.();
     } catch (error) {
+      if (!this.closed) this.normalizer.flushPrompt?.();
       reason = this.closed ? "closed" : "error";
       if (!this.closed)
         this.emit({

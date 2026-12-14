@@ -412,11 +412,25 @@ export function projectRound(
           });
           for (let index = 0; index < message.content.length; index++)
             end(index);
+          const limit =
+            observation.mainSession &&
+            item.reason === "error" &&
+            item.roundId === request.roundId
+              ? verifiedPlanLimit(
+                  item.error,
+                  request,
+                  observation.claudeSessionId,
+                )
+              : undefined;
+          const reportedModel = item.model ?? message.model;
           const details = claudeUsageDetails(item.usage, item.callUsage);
           message = {
             ...message,
             content: structuredClone(finalContent),
-            model: item.model ?? message.model,
+            model:
+              limit && reportedModel === "<synthetic>"
+                ? model.id
+                : reportedModel,
             stopReason: item.reason,
             usage: usage(item.usage),
             ...(details ? { claudeUsage: details } : {}),
@@ -434,17 +448,7 @@ export function projectRound(
             costKnown: item.usage?.costUsd !== undefined,
           });
           await observation.terminal?.(item.reason);
-          const limit =
-            observation.mainSession &&
-            item.reason === "error" &&
-            item.roundId === request.roundId
-              ? verifiedPlanLimit(
-                  item.error,
-                  request,
-                  observation.claudeSessionId,
-                )
-              : undefined;
-          if (limit) message.nativeFailure = limit;
+          if (limit && !request.signal?.aborted) message.nativeFailure = limit;
           if (item.reason === "error" || item.reason === "aborted")
             stream.push({
               type: "error",

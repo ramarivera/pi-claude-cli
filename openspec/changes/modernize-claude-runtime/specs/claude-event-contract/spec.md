@@ -91,3 +91,30 @@ Both transports SHALL assign fresh UUIDs to ordinary OMP subscription prompts, s
 - **WHEN** the same live session reports initialization again for a new prompt and the request status echoes just that prompt
 - **THEN** the new prompt can independently qualify, while historical initialization, assistant or result frames and conflicting lifecycle echoes cannot
 - **AND** diagnostic pings provide no rejection or reset evidence
+
+#### Scenario: Fresh prompt after history restoration
+
+- **WHEN** the initial prompt included replayed history and a later ordinary prompt in the same process does not
+- **THEN** the later prompt can independently prove a refusal with its own UUID
+
+#### Scenario: Native tool progress before rejection
+
+- **WHEN** the same prompt produces native tool activity before the rejection
+- **THEN** the refusal still requires both exact single prompt echoes, even when a producer only echoes on the first assistant message and the final result
+- **AND** a missing echo on the rejecting assistant leaves the refusal unclassified
+
+#### Scenario: Unexpected end of stream
+
+- **WHEN** a candidate refusal is waiting for its result and the native process ends
+- **THEN** the original unclassified failure reaches the host before the transport error
+
+#### Scenario: Native refusal still awaiting a result
+
+- **WHEN** the transport is still open and the host has not interrupted the request
+- **THEN** elapsed time alone cannot settle the refusal before its terminal result
+
+#### Scenario: Prompt at the CLI wire limit
+
+- **WHEN** an ordinary prompt fits the one MiB CLI frame limit only without the optional UUID
+- **THEN** the CLI preserves the full prompt, cancels the unsent correlation and cannot mark that turn limited
+- **AND** an oversized original prompt still fails, and steering receipts remain mandatory

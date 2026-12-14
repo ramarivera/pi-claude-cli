@@ -13,13 +13,14 @@ export function issuePrompt(
   request: DriverSessionRequest,
   prompt: DriverPrompt,
   emit: (event: UnsequencedClaudeDriverEvent) => void,
+  historyAlreadySent = false,
 ) {
   if (request.auth.mode !== "claude-login") return;
   return normalizer.issuePrompt?.(
     {
       turnId: prompt.turnId,
       steering: Boolean(prompt.steering || prompt.commandId || prompt.priority),
-      replay: request.resume.mode === "replay",
+      replay: !historyAlreadySent && request.resume.mode === "replay",
     },
     emit,
   );

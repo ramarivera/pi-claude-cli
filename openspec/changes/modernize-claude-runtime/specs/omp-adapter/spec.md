@@ -76,3 +76,15 @@ The OMP adapter SHALL add optional `nativeFailure: { kind: "plan_limit", resetsA
 
 - **WHEN** the rejected assistant carries no usage
 - **THEN** the final error conveys the refusal without inventing a per-call usage record
+
+#### Scenario: Secondary overage metadata
+
+- **WHEN** a verified plan window rejection also describes disabled extra usage
+- **THEN** the adapter uses only the plan window's reset and ignores any secondary overage reset
+- **AND** ambiguous reasons, spend caps, active overage and credit requirements remain unclassified
+
+#### Scenario: Delayed failure with terminal accounting
+
+- **WHEN** a matching result follows the rejection after a delay and includes turn usage or cost
+- **THEN** the adapter preserves terminal accounting without adding an assistant call or imposing a separate one-second cutoff
+- **AND** a synthetic error placeholder cannot replace the requested OMP model on the verified refusal

@@ -100,6 +100,9 @@ interface Scenario {
   before?: Packet;
   between?: Packet;
   noResult?: boolean;
+  delayed?: boolean;
+  eof?: boolean;
+  toolStep?: boolean;
   apiKey?: boolean;
   subagent?: boolean;
   replay?: boolean;
@@ -207,6 +210,46 @@ async function reply(driver: DriverKind, scenario: Scenario = {}) {
             uuid: randomUUID(),
             user_message_uuids: [input.uuid],
           });
+          if (scenario.toolStep) {
+            send({
+              type: "assistant",
+              uuid: randomUUID(),
+              session_id: session,
+              parent_tool_use_id: null,
+              user_message_uuid: input.uuid,
+              user_message_uuids: [input.uuid],
+              message: {
+                id: "msg-read",
+                role: "assistant",
+                model: "claude",
+                stop_reason: "tool_use",
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "tool-read",
+                    name: "Read",
+                    input: {},
+                  },
+                ],
+              },
+            });
+            send({
+              type: "user",
+              uuid: randomUUID(),
+              session_id: session,
+              parent_tool_use_id: null,
+              message: {
+                role: "user",
+                content: [
+                  {
+                    type: "tool_result",
+                    tool_use_id: "tool-read",
+                    content: "ok",
+                  },
+                ],
+              },
+            });
+          }
           if (scenario.before)
             send({ session_id: init.session_id, ...scenario.before });
           send({
@@ -218,8 +261,11 @@ async function reply(driver: DriverKind, scenario: Scenario = {}) {
           });
           if (scenario.between)
             send({ session_id: init.session_id, ...scenario.between });
-          if (!scenario.noResult)
-            setImmediate(() => send({ ...result, ...scenario.result }));
+          if (scenario.eof) setImmediate(() => child.kill());
+          else if (scenario.noResult) setTimeout(() => child.kill(), 1200);
+          else if (scenario.delayed)
+            setTimeout(() => send({ ...result, ...scenario.result }), 1200);
+          else setImmediate(() => send({ ...result, ...scenario.result }));
         }
       }
     });
@@ -270,9 +316,12 @@ async function reply(driver: DriverKind, scenario: Scenario = {}) {
     content: "earlier question",
     timestamp: 0,
   };
+  const history = scenario.replay
+    ? [{ role: "user" as const, content: "earlier", timestamp: 0 }]
+    : [];
   const previous = scenario.later
     ? await provider
-        ?.streamSimple?.(model, { messages: [earlier] }, options)
+        ?.streamSimple?.(model, { messages: [...history, earlier] }, options)
         .result()
     : undefined;
   if (scenario.later) {
@@ -287,10 +336,8 @@ async function reply(driver: DriverKind, scenario: Scenario = {}) {
     model,
     {
       messages: [
+        ...history,
         ...(previous ? [earlier, previous] : []),
-        ...(scenario.replay
-          ? [{ role: "user" as const, content: "earlier", timestamp: 0 }]
-          : []),
         { role: "user", content: "hello", timestamp: 1 },
       ],
     },
@@ -308,6 +355,10 @@ async function reply(driver: DriverKind, scenario: Scenario = {}) {
   ]);
   expect(spawns).toBe(1);
   expect(prompts, message.errorMessage).toHaveLength(scenario.later ? 2 : 1);
+  if (scenario.replay && scenario.later) {
+    expect(JSON.stringify(prompts[0].message)).toContain("earlier");
+    expect(JSON.stringify(prompts[1].message)).not.toContain("earlier");
+  }
   if (scenario.later) expect(prompts[1].uuid).not.toBe(prompts[0].uuid);
   if (!scenario.apiKey) expect(prompts[0].uuid).toMatch(/^[a-f0-9-]{36}$/);
   else expect(prompts[0]).not.toHaveProperty("uuid");
@@ -390,7 +441,87 @@ describe.each(["sdk", "cli"] as const)("%s subscription refusal", (driver) => {
       ).toHaveProperty("nativeFailure", { kind: "plan_limit" });
     },
   );
+  it("uses only the plan reset when extra usage is disabled", async () => {
+    const info = {
+      overageStatus: "rejected",
+      overageDisabledReason: "org_level_disabled",
+      overageResetsAt: reset + 3600,
+    };
+    expect(await reply(driver, { info })).toHaveProperty("nativeFailure", {
+      kind: "plan_limit",
+      resetsAt: reset,
+    });
+    expect(
+      await reply(driver, { info: { ...info, resetsAt: undefined } }),
+    ).toHaveProperty("nativeFailure", { kind: "plan_limit" });
+  });
+  it("checks a fresh prompt after a history-bearing write", async () => {
+    expect(
+      await reply(driver, { replay: true, later: "resident" }),
+    ).toHaveProperty("nativeFailure.kind", "plan_limit");
+  });
+  it("keeps the original error on EOF before a result", async () => {
+    expect(await reply(driver, { eof: true })).not.toHaveProperty(
+      "nativeFailure",
+    );
+  });
+  it("requires both matching echoes after native tool progress", async () => {
+    expect(await reply(driver, { toolStep: true })).toHaveProperty(
+      "nativeFailure.kind",
+      "plan_limit",
+    );
+  });
+  it("preserves delayed terminal usage and cost on the verified failure", async () => {
+    const message = await reply(driver, {
+      delayed: true,
+      result: {
+        usage: { input_tokens: 4, output_tokens: 2 },
+        total_cost_usd: 0.125,
+      },
+    });
+    expect(message).toHaveProperty("nativeFailure.kind", "plan_limit");
+    expect(message.usage.totalTokens).toBe(6);
+    expect(message.usage.cost.total).toBe(0.125);
+    expect(message).toHaveProperty("claudeUsage.costUsd", 0.125);
+    expect(message).not.toHaveProperty("claudeUsage.calls");
+  });
+  it("identifies the requested model on a verified synthetic refusal", async () => {
+    expect((await reply(driver)).model).toBe("claude");
+  });
   const negative: [string, Scenario][] = [
+    [
+      "missing rejection echo after tool",
+      {
+        toolStep: true,
+        assistant: {
+          user_message_uuid: undefined,
+          user_message_uuids: undefined,
+        },
+      },
+    ],
+    [
+      "foreign tool result",
+      {
+        before: {
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "other" }],
+          },
+        },
+      },
+    ],
+    ["unknown reason", { info: { overageDisabledReason: "future_reason" } }],
+    [
+      "extra spend cap",
+      { info: { overageDisabledReason: "org_spend_cap_reached" } },
+    ],
+    [
+      "extra credits exhausted",
+      { info: { overageDisabledReason: "out_of_credits" } },
+    ],
+    ["active extra usage", { info: { overageInUse: true } }],
+    ["invalid extra usage status", { info: { overageStatus: "unknown" } }],
     ["unverified native session", { init: { apiKeySource: undefined } }],
     [
       "stale lifecycle list",
@@ -602,7 +733,7 @@ describe("issued UUID lifetime", () => {
     });
     const failure = normalizer
       .normalize(result)
-      .find((event) => event.type === "session_error");
+      .find((event) => event.type === "turn_end");
     expect(
       verifiedPlanLimit(failure?.error, round, String(init.session_id)),
     ).toEqual({ kind: "plan_limit" });

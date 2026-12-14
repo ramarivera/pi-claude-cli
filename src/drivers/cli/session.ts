@@ -25,7 +25,7 @@ import type {
   UnsequencedClaudeDriverEvent,
   InteractionResponse,
 } from "../../contracts/index.js";
-import { EventQueue, JsonLines } from "./framing.js";
+import { EventQueue, JsonLines, promptFrame } from "./framing.js";
 import { ControlChannel } from "./controls.js";
 import { ProjectedNativeCalls } from "../native-tool-calls.js";
 import {
@@ -115,6 +115,7 @@ export class CliSession implements ClaudeDriverSession {
   private fail(code: RuntimeError["code"], message: string): void {
     if (this.failed || this.closed) return;
     this.failed = true;
+    this.normalizer?.flushPrompt?.();
     this.emit({
       type: "session_error",
       error: {
@@ -624,17 +625,22 @@ export class CliSession implements ClaudeDriverSession {
         this.request,
         prompt,
         (event) => this.emit(event),
+        this.replayed,
       );
-      const uuid = receipt?.uuid ?? issued;
-      await this.write({
-        type: "user",
-        message: { role: "user", content },
-        parent_tool_use_id: null,
-        ...(prompt.priority ? { priority: prompt.priority } : {}),
-        ...(uuid ? { uuid } : {}),
-      });
-      if (receipt) await receipt.accepted;
+
+      // A child can answer before stdin acknowledges the write. A failed
+      // write closes this session, so no later prompt can reuse its history.
       this.replayed = true;
+      await this.write(
+        promptFrame(
+          content,
+          prompt.priority,
+          receipt?.uuid,
+          issued,
+          this.normalizer,
+        ),
+      );
+      if (receipt) await receipt.accepted;
     } catch (error) {
       if (receipt)
         this.promptReceipts.cancel(receipt.uuid, "Steering write failed");

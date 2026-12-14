@@ -547,6 +547,8 @@ export interface ClaudeEventNormalizer {
     prompt: { turnId: string; steering: boolean; replay: boolean },
     emit: (event: UnsequencedClaudeDriverEvent) => void,
   ): ReturnType<typeof import("node:crypto").randomUUID> | undefined;
+  /** Release a held failure without classifying it on unexpected transport termination. */
+  flushPrompt?(): void;
   cancelPrompt?(): void;
   /** Unknown input is validated here; never leak a raw SDK object into host DTOs. */
   normalize(payload: unknown): readonly UnsequencedClaudeDriverEvent[];
